@@ -1,537 +1,488 @@
 import { jsPDF } from 'jspdf';
 import { autoTable } from 'jspdf-autotable';
-import type { Payment, Purchase, Sale, Shop } from './types';
-import { amountInWords, formatDate, formatNumber, round, transactionTotals } from './utils';
+import type { Customer, Payment, Purchase, Sale, Shop, Supplier } from './types';
+import { amountInWords, asNumber, formatDate, formatNumber, paymentNumber, round, titleCase, transactionTotals } from './utils';
 import { API_URL } from './api';
 
+/*
+ * A4 documents that match the sheets on screen. Every block is measured before it is drawn, so a long
+ * address, footer or amount in words moves what follows instead of printing over it.
+ */
+
 type RGB = [number, number, number];
-type FontStyle = 'normal' | 'bold';
+const INK: RGB = [20, 19, 17];
+const SOFT: RGB = [78, 75, 69];
+const MUTED: RGB = [116, 111, 103];
+const RULE: RGB = [221, 217, 209];
+const DANGER: RGB = [166, 38, 28];
 
-const PAPER: RGB = [255, 255, 255];
-const CREAM: RGB = [250, 246, 235];
-const PALE_GOLD: RGB = [255, 248, 226];
-const GOLD: RGB = [168, 124, 12];
-const INK: RGB = [23, 19, 10];
-const MUTED: RGB = [116, 108, 92];
-const BORDER: RGB = [229, 224, 212];
-const BORDER_WARM: RGB = [224, 216, 196];
-const ALT_ROW: RGB = [252, 250, 245];
+const MARGIN = 40;
+const TOP = 62;
+const BOTTOM = 58;
+const FALLBACK_LOGO = '/bill-logo.jpg';
 
-interface TextBlock {
-  value: string;
-  size: number;
-  lineHeight: number;
-  gap?: number;
-  style?: FontStyle;
+/** The PDF viewer's own Helvetica keeps files small, but has no rupee or minus sign. */
+const plain = (value: string) => value.replace(/₹\s*/g, 'Rs. ').replace(/−/g, '-');
+const amount = (value?: number | null) =>
+  new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(round(asNumber(value)));
+const money = (value?: number | null) => `${asNumber(value) < 0 ? '-' : ''}Rs. ${amount(Math.abs(asNumber(value)))}`;
+const modeLabel = (mode?: string | null) => (!mode ? '—' : mode === 'UPI' ? 'UPI' : titleCase(mode).replace(/ (\w)/g, (_, letter: string) => ` ${letter.toLowerCase()}`));
+const shopNameOf = (shop?: Shop | null) => shop?.name?.trim() || 'Power Point Electricals';
+
+const pageRight = (doc: jsPDF) => doc.internal.pageSize.getWidth() - MARGIN;
+const pageBottom = (doc: jsPDF) => doc.internal.pageSize.getHeight() - BOTTOM;
+
+interface TextStyle {
+  size?: number;
+  bold?: boolean;
   color?: RGB;
+  leading?: number;
+  align?: 'left' | 'right';
+  /** Wraps inside this width. */
+  width?: number;
+  maxLines?: number;
 }
 
-interface PreparedBlock extends TextBlock {
-  lines: string[];
-}
-
-function money(value?: number) { return formatNumber(round(value || 0)); }
-function text(value?: string | null, fallback = '—') { return value?.trim() || fallback; }
-
-function setFont(doc: jsPDF, style: FontStyle, size: number, color: RGB = INK) {
-  doc.setFont('helvetica', style);
+function setStyle(doc: jsPDF, { size = 9, bold = false, color = INK }: TextStyle) {
+  doc.setFont('helvetica', bold ? 'bold' : 'normal');
   doc.setFontSize(size);
   doc.setTextColor(...color);
 }
 
-function splitLines(doc: jsPDF, value: string, width: number): string[] {
-  const lines = doc.splitTextToSize(value, Math.max(1, width)) as string[];
-  return lines.length ? lines : [''];
+function fit(doc: jsPDF, value: string, width: number) {
+  if (doc.getTextWidth(value) <= width) return value;
+  let text = value;
+  while (text && doc.getTextWidth(`${text}…`) > width) text = text.slice(0, -1);
+  return `${text.trimEnd()}…`;
 }
 
-function prepareBlocks(doc: jsPDF, blocks: TextBlock[], width: number): PreparedBlock[] {
-  return blocks.map((block) => {
-    setFont(doc, block.style || 'normal', block.size, block.color);
-    return { ...block, lines: splitLines(doc, block.value, width) };
-  });
+/** Writes text with its first baseline at y and returns the baseline for whatever comes next. */
+function write(doc: jsPDF, value: string, x: number, y: number, style: TextStyle = {}) {
+  setStyle(doc, style);
+  const { size = 9, leading = size * 1.42, align = 'left', width, maxLines = Infinity } = style;
+  const text = plain(value);
+  let lines = width ? (doc.splitTextToSize(text, width) as string[]) : [text];
+  if (width && lines.length > maxLines) lines = [...lines.slice(0, maxLines - 1), fit(doc, lines.slice(maxLines - 1).join(' '), width)];
+  lines.forEach((line, index) => doc.text(line, x, y + index * leading, { align }));
+  return y + lines.length * leading;
 }
 
-function measureBlocks(blocks: PreparedBlock[]) {
-  return blocks.reduce((height, block) => height + block.lines.length * block.lineHeight + (block.gap || 0), 0);
+const label = (doc: jsPDF, value: string, x: number, y: number) => write(doc, value.toUpperCase(), x, y, { size: 7, bold: true, color: MUTED, leading: 14 });
+
+function rule(doc: jsPDF, y: number, from = MARGIN, to = pageRight(doc), color: RGB = RULE) {
+  doc.setDrawColor(...color);
+  doc.setLineWidth(0.6);
+  doc.line(from, y, to, y);
 }
 
-function drawBlocks(doc: jsPDF, blocks: PreparedBlock[], x: number, top: number) {
-  let y = top;
-  for (const block of blocks) {
-    setFont(doc, block.style || 'normal', block.size, block.color);
-    for (const line of block.lines) {
-      doc.text(line, x, y + block.size);
-      y += block.lineHeight;
-    }
-    y += block.gap || 0;
-  }
-  return y;
+/** Height of a block, found by drawing it on a page nobody sees. */
+const heightOf = (draw: (doc: jsPDF, y: number) => number) => draw(new jsPDF({ unit: 'pt', format: 'a4' }), 0);
+
+/** Starts a new page when the next block does not fit on this one. */
+function room(doc: jsPDF, y: number, height: number) {
+  if (y + height <= pageBottom(doc)) return y;
+  doc.addPage();
+  return TOP;
 }
 
-function fitText(doc: jsPDF, value: string, maxWidth: number) {
-  if (doc.getTextWidth(value) <= maxWidth) return value;
-  let low = 0, high = value.length;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    if (doc.getTextWidth(`${value.slice(0, middle)}…`) <= maxWidth) low = middle;
-    else high = middle - 1;
-  }
-  return `${value.slice(0, low).trimEnd()}…`;
+interface Picture {
+  data: string;
+  width: number;
+  height: number;
 }
 
-function absoluteLogo(url: string) {
-  if (/^(data:|https?:\/\/)/i.test(url)) return url;
-  if (typeof window !== 'undefined') return new URL(url, `${window.location.origin}/`).toString();
-  try {
-    const base = new URL(API_URL);
-    return new URL(url, `${base.origin}/`).toString();
-  } catch {
-    return url;
-  }
+function imageUrl(url: string) {
+  if (/^(data:|blob:|https?:\/\/)/i.test(url)) return url;
+  return new URL(url, `${typeof window === 'undefined' ? new URL(API_URL).origin : window.location.origin}/`).toString();
 }
 
-async function loadLogo(url: string | undefined, timeoutMs = 2500): Promise<{ data: string; format: 'PNG' | 'JPEG' } | null> {
-  if (!url || typeof window === 'undefined') return null;
+/** Loads any picture the browser can show and shrinks it to what paper needs. A slow or broken one is left out. */
+async function loadPicture(url: string | undefined | null, pixels: number, timeoutMs = 2500): Promise<Picture | null> {
+  if (!url?.trim() || typeof window === 'undefined') return null;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let source = '';
   try {
-    const response = await fetch(absoluteLogo(url), { signal: controller.signal, mode: 'cors' });
+    const response = await fetch(imageUrl(url.trim()), { signal: controller.signal });
     if (!response.ok) return null;
-    const blob = await response.blob();
-    if (!/^image\/(png|jpeg|jpg)$/.test(blob.type) || blob.size > 3 * 1024 * 1024) return null;
-    const data = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = reject;
-      reader.onabort = reject;
-      reader.readAsDataURL(blob);
-    });
-    return { data, format: blob.type === 'image/png' ? 'PNG' : 'JPEG' };
+    source = URL.createObjectURL(await response.blob());
+    const image = new Image();
+    image.src = source;
+    await image.decode();
+    const scale = Math.min(1, pixels / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return { data: canvas.toDataURL('image/jpeg', 0.92), width: canvas.width, height: canvas.height };
   } catch {
     return null;
   } finally {
     window.clearTimeout(timer);
+    if (source) URL.revokeObjectURL(source);
   }
 }
 
-function addressLines(shop?: Shop | null) {
-  return [shop?.address, [shop?.city, shop?.state, shop?.pincode].filter(Boolean).join(', ')].filter(Boolean) as string[];
+/** Centres a picture in a square without stretching it. */
+function place(doc: jsPDF, picture: Picture, x: number, y: number, size: number) {
+  const scale = size / Math.max(picture.width, picture.height);
+  const width = picture.width * scale;
+  const height = picture.height * scale;
+  doc.addImage(picture.data, 'JPEG', x + (size - width) / 2, y + (size - height) / 2, width, height, undefined, 'FAST');
 }
 
-function drawLogo(doc: jsPDF, logo: { data: string; format: 'PNG' | 'JPEG' } | null, x: number, y: number, size: number) {
-  if (!logo) return;
-  try {
-    const properties = doc.getImageProperties(logo.data);
-    const scale = Math.min(size / properties.width, size / properties.height);
-    const width = properties.width * scale;
-    const height = properties.height * scale;
-    doc.addImage(logo.data, logo.format, x + (size - width) / 2, y + (size - height) / 2, width, height, undefined, 'FAST');
-  } catch {
-    // A missing or unsupported image is omitted rather than replaced with a text monogram.
+/** Shop details on the left, what this paper is on the right. Returns the line under both. */
+async function letterhead(doc: jsPDF, shop: Shop | null | undefined, title: string, number: string, stamp?: string) {
+  const right = pageRight(doc);
+  const ownLogo = await loadPicture(shop?.logoUrl, 320);
+  const logo = ownLogo || (await loadPicture(FALLBACK_LOGO, 320));
+  if (logo && !ownLogo) {
+    doc.setFillColor(10, 10, 10);
+    doc.roundedRect(MARGIN, 36, 52, 52, 3, 3, 'F');
+    place(doc, logo, MARGIN + 2, 38, 48);
+  } else if (logo) {
+    place(doc, logo, MARGIN, 36, 52);
   }
-}
 
-export async function createInvoicePdf(sale: Sale, shop?: Shop | null): Promise<jsPDF> {
-  // Use standard portrait A4 dimensions for both downloads and the print window.
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4', compress: true });
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
-  const margin = 20;
-  const right = pageWidth - margin;
-  const width = right - margin;
-  const ink: RGB = [23, 19, 10];
-  const muted: RGB = [116, 108, 92];
-  const rule: RGB = [224, 216, 196];
-  const logo = (await loadLogo(shop?.logoUrl)) || (await loadLogo('/bill-logo.png'));
-  const paymentQr = await loadLogo(shop?.upiQrUrl);
-  const totals = transactionTotals(sale);
-  const customer = sale.customer;
-  const shopName = text(shop?.name, 'POWER POINT ELECTRICALS');
-  const customerName = text(customer?.name || sale.customerName, 'Walk-in customer');
-  const gstTreatment = round(totals.totalGst) === 0 ? 'No GST / zero rated' : sale.gstType === 'INTRA_STATE' ? 'CGST + SGST' : 'IGST';
-  const addressOf = (address?: string, city?: string, state?: string, pin?: string): string[] => [address, [city, state].filter(Boolean).join(', '), pin ? `PIN: ${pin}` : ''].filter((line): line is string => Boolean(line));
-
-  // Clean white invoice with a restrained gold rule and an open, editorial header.
-  doc.setFillColor(...GOLD); doc.rect(0, 0, pageWidth, 2, 'F');
-  const logoSize = 30;
-  drawLogo(doc, logo, margin, 25, logoSize);
-  const brandX = margin + 36;
+  const x = logo ? MARGIN + 66 : MARGIN;
   const titleWidth = 180;
-  const titleX = right - titleWidth;
-  const brandWidth = titleX - brandX - 16;
-  setFont(doc, 'bold', 15.5, ink);
-  doc.text(fitText(doc, shopName.toUpperCase(), brandWidth), brandX, 38);
-  setFont(doc, 'normal', 7.8, MUTED);
-  let headerY = 51;
-  const fullAddress = addressLines(shop).join(', ');
-  if (fullAddress) { doc.text(fitText(doc, fullAddress, brandWidth), brandX, headerY); headerY += 11; }
-  const identityLines = [
-    shop?.gstin ? `GSTIN: ${shop.gstin}` : '',
-    [shop?.phone, shop?.email].filter(Boolean).join(' · '),
-    shop?.pan ? `PAN: ${shop.pan}` : '',
+  const width = right - titleWidth - 24 - x;
+  let left = write(doc, shopNameOf(shop), x, 48, { size: 14, bold: true, width, leading: 17, maxLines: 3 });
+  const details = [
+    [shop?.address, shop?.city, [shop?.state, shop?.pincode].filter(Boolean).join(' ')].filter(Boolean).join(', '),
+    [shop?.phone, shop?.email].filter(Boolean).join('  ·  '),
+    [shop?.gstin && `GSTIN ${shop.gstin}`, shop?.pan && `PAN ${shop.pan}`].filter(Boolean).join('  ·  '),
   ].filter(Boolean);
-  identityLines.forEach((line) => {
-    doc.text(fitText(doc, line, brandWidth), brandX, headerY);
-    headerY += 11;
-  });
-  setFont(doc, 'normal', 18, GOLD);
-  doc.text('TAX INVOICE', right, 39, { align: 'right' });
-  setFont(doc, 'bold', 9, ink);
-  doc.text(fitText(doc, text(sale.invoiceNumber), titleWidth), right, 59, { align: 'right' });
+  left -= 2;
+  for (const detail of details) left = write(doc, detail, x, left, { size: 8.5, color: SOFT, width, leading: 12 });
 
-  const headerBottom = Math.max(105, headerY + 4);
-  doc.setDrawColor(...rule); doc.setLineWidth(0.65); doc.line(margin, headerBottom, right, headerBottom);
+  let side = write(doc, title, right, 51, { size: 20, align: 'right', width: titleWidth, leading: 24 });
+  side = write(doc, number, right, side - 4, { size: 9.5, bold: true, align: 'right', width: titleWidth, leading: 13 });
+  if (stamp) {
+    setStyle(doc, { size: 8, bold: true, color: DANGER });
+    const box = doc.getTextWidth(stamp.toUpperCase()) + 14;
+    doc.setDrawColor(...DANGER);
+    doc.setLineWidth(0.8);
+    doc.roundedRect(right - box, side - 2, box, 16, 2, 2, 'S');
+    doc.text(stamp.toUpperCase(), right - 7, side + 9, { align: 'right' });
+    side += 24;
+  }
+  const bottom = Math.max(left, side, logo ? 100 : 0) + 6;
+  rule(doc, bottom);
+  return bottom;
+}
 
-  const partyY = headerBottom + 16;
-  const billWidth = width * 0.53;
-  const detailsX = margin + width * 0.56;
-  const detailCol = (right - detailsX) / 2;
-  setFont(doc, 'bold', 7.4, GOLD); doc.text('BILLED TO', margin, partyY);
-  setFont(doc, 'bold', 10.5, ink); doc.text(fitText(doc, customerName, billWidth), margin, partyY + 21);
-  setFont(doc, 'normal', 8, MUTED);
-  let billY = partyY + 40;
-  const billLines = [
-    ...addressOf(customer?.address, customer?.city, customer?.state, customer?.pincode),
-    `GSTIN: ${text(customer?.gstin, 'Unregistered')}`,
-    ...((customer?.phone || sale.customerPhone) ? [`Phone: ${customer?.phone || sale.customerPhone}`] : []),
-    ...(customer?.pan ? [`PAN: ${customer.pan}`] : []),
-  ];
-  billLines.forEach((line) => {
-    splitLines(doc, line, billWidth).forEach((wrapped) => { doc.text(wrapped, margin, billY); billY += 11; });
-  });
+/** Name and address of the customer or supplier. */
+function partyBlock(doc: jsPDF, heading: string, name: string, party: Customer | Supplier | undefined, phone: string | undefined, y: number, width: number) {
+  let next = label(doc, heading, MARGIN, y);
+  next = write(doc, name, MARGIN, next + 1, { size: 11, bold: true, width, leading: 14 });
+  const lines = [
+    [party?.address, party?.city, [party?.state, party?.pincode].filter(Boolean).join(' ')].filter(Boolean).join(', '),
+    phone || '',
+    party?.gstin ? `GSTIN ${party.gstin}` : '',
+    party?.pan ? `PAN ${party.pan}` : '',
+  ].filter(Boolean);
+  for (const line of lines) next = write(doc, line, MARGIN, next, { size: 8.5, color: SOFT, width, leading: 12 });
+  return next;
+}
 
-  const detail = (label: string, value: string, x: number, y: number) => {
-    setFont(doc, 'normal', 8, MUTED); doc.text(label, x, y);
-    setFont(doc, 'bold', 8.8, ink); doc.text(fitText(doc, value, detailCol - 4), x, y + 17);
-  };
-  detail('Invoice date', formatDate(sale.invoiceDate), detailsX, partyY);
-  detail('Due date', sale.dueDate ? formatDate(sale.dueDate) : '—', detailsX + detailCol, partyY);
-  detail('Payment', text(sale.paymentMode || sale.paymentType, '—'), detailsX, partyY + 35);
-  detail('GST treatment', gstTreatment, detailsX + detailCol, partyY + 35);
-  const partyBottom = Math.max(billY, partyY + 75);
-  const tableStartY = partyBottom + 6;
-
-  const body = totals.lines.map((line) => {
-    const discount = round(line.discount + line.allocatedDiscount);
-    return [
-      `${line.name}\n${line.unit}`,
-      line.hsnCode || '—',
-      formatNumber(line.quantity),
-      `Rs. ${money(line.rate)}`,
-      `Rs. ${money(discount)}`,
-      `Rs. ${money(line.tax)}\n${formatNumber(line.gstRate)}%`,
-      `Rs. ${money(line.amount)}`,
-    ];
-  });
-  autoTable(doc, {
-    startY: tableStartY,
-    margin: { left: margin, right: margin, top: 38, bottom: 42 },
-    head: [['DESCRIPTION', 'HSN', 'QTY', 'RATE', 'DISC.', 'GST', 'AMOUNT']],
-    body,
-    theme: 'plain',
-    showHead: 'everyPage',
-    rowPageBreak: 'avoid',
-    styles: { font: 'helvetica', fontSize: 8, textColor: ink, cellPadding: { top: 10, bottom: 9, left: 3, right: 3 }, lineColor: rule, lineWidth: { bottom: 0.45 }, valign: 'middle', overflow: 'linebreak' },
-    headStyles: { fillColor: PAPER, textColor: MUTED, fontStyle: 'bold', fontSize: 7.1, cellPadding: { top: 8, bottom: 9, left: 3, right: 3 }, lineColor: rule, lineWidth: { bottom: 0.55 } },
-    columnStyles: {
-      0: { cellWidth: width * .34, fontStyle: 'bold' },
-      1: { cellWidth: width * .12, halign: 'left' },
-      2: { cellWidth: width * .10, halign: 'center' },
-      3: { cellWidth: width * .13, halign: 'right' },
-      4: { cellWidth: width * .09, halign: 'right' },
-      5: { cellWidth: width * .10, halign: 'right' },
-      6: { cellWidth: width * .12, halign: 'right', fontStyle: 'bold' },
-    },
-  });
-
-  const finalY = (doc as jsPDF & { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? tableStartY;
-  let summaryY = finalY + 20;
-  const summaryRows = [
-    { label: 'Gross subtotal', value: `Rs. ${money(totals.subTotal)}` },
-    { label: 'Total discount', value: `-Rs. ${money(totals.totalDiscount)}` },
-    { label: 'Taxable amount', value: `Rs. ${money(totals.taxableAmount)}` },
-    ...(sale.gstType === 'INTRA_STATE'
-      ? [{ label: 'CGST', value: `Rs. ${money(totals.cgst)}` }, { label: 'SGST', value: `Rs. ${money(totals.sgst)}` }]
-      : [{ label: 'IGST', value: `Rs. ${money(totals.igst)}` }]),
-    { label: 'Total GST', value: `Rs. ${money(totals.totalGst)}` },
-    { label: 'Round off', value: `Rs. ${money(totals.roundOff)}` },
-  ];
-  const summaryWidth = 196;
-  const summaryX = right - summaryWidth;
-  const wordsWidth = width - summaryWidth - 20;
-  const summaryHeight = summaryRows.length * 16 + 50;
-  if (summaryY + summaryHeight > pageHeight - 5) { doc.addPage(); summaryY = 34; }
-
-  setFont(doc, 'bold', 7.4, GOLD); doc.text('AMOUNT IN WORDS', margin, summaryY + 8);
-  setFont(doc, 'bold', 9, ink);
-  const words = splitLines(doc, amountInWords(totals.grandTotal), wordsWidth);
-  words.forEach((line, index) => doc.text(line, margin, summaryY + 27 + index * 13));
-  const footerText = shop?.invoiceFooter?.trim() || `Thank you for shopping with ${shopName}!`;
-  setFont(doc, 'normal', 7.5, MUTED);
-  splitLines(doc, footerText, wordsWidth).forEach((line, index) => doc.text(line, margin, summaryY + 53 + index * 11));
-
-  const bankDetails = [
-    ...(shop?.bankAccountName ? [`Account holder: ${shop.bankAccountName}`] : []),
-    ...(shop?.bankAccountNumber ? [`Account number: ${shop.bankAccountNumber}`] : []),
-    ...(shop?.bankName ? [`Bank: ${shop.bankName}`] : []),
-    ...(shop?.bankBranch ? [`Branch: ${shop.bankBranch}`] : []),
-    ...(shop?.bankIfsc ? [`IFSC code: ${shop.bankIfsc}`] : []),
-    ...(shop?.upiId ? [`UPI ID: ${shop.upiId}`] : []),
-  ];
-  const bankX = margin;
-  const bankWidth = 185;
-  if (bankDetails.length) {
-    setFont(doc, 'bold', 7.4, GOLD); doc.text('BANK DETAILS', bankX, summaryY + 75);
-    bankDetails.forEach((line, index) => {
-      setFont(doc, 'normal', 6.7, MUTED);
-      doc.text(fitText(doc, line, bankWidth), bankX, summaryY + 87 + index * 9.5);
+/** Labelled values in two columns. */
+function fieldGrid(doc: jsPDF, fields: Array<[string, string]>, x: number, y: number) {
+  const column = (pageRight(doc) - x) / 2;
+  let top = y;
+  for (let index = 0; index < fields.length; index += 2) {
+    const ends = fields.slice(index, index + 2).map(([name, value], side) => {
+      const left = x + side * column;
+      return write(doc, value, left, label(doc, name, left, top), { size: 9.5, width: column - 10, leading: 12.5 });
     });
+    top = Math.max(...ends) + 9;
   }
-  const qrX = margin + 202;
-  if (paymentQr) {
-    setFont(doc, 'bold', 7.2, GOLD); doc.text('UPI QR', qrX + 22, summaryY + 75, { align: 'center' });
-    drawLogo(doc, paymentQr, qrX, summaryY + 80, 44);
-    setFont(doc, 'normal', 6.6, MUTED); doc.text('Scan to pay', qrX + 22, summaryY + 131, { align: 'center' });
-  } else if (shop?.upiId) {
-    setFont(doc, 'bold', 7.2, GOLD); doc.text('UPI', qrX + 22, summaryY + 84, { align: 'center' });
-    setFont(doc, 'normal', 6.7, MUTED); doc.text(fitText(doc, shop.upiId, 74), qrX + 22, summaryY + 98, { align: 'center' });
+  return top;
+}
+
+/** Text of any length under a small heading, carried over to new pages line by line. */
+function flow(doc: jsPDF, heading: string, value: string, y: number) {
+  const style: TextStyle = { size: 8.5, color: SOFT };
+  setStyle(doc, style);
+  const lines = doc.splitTextToSize(plain(value.trim()), pageRight(doc) - MARGIN) as string[];
+  let next = label(doc, heading, MARGIN, room(doc, y, 14 + Math.min(3, lines.length) * 12));
+  for (const line of lines) {
+    next = room(doc, next, 12);
+    next = write(doc, line, MARGIN, next, { ...style, leading: 12 });
   }
+  return next + 12;
+}
 
-  summaryRows.forEach((row, index) => {
-    const rowY = summaryY + 11 + index * 16;
-    setFont(doc, 'normal', 8.1, MUTED); doc.text(row.label, summaryX, rowY);
-    setFont(doc, 'normal', 8.2, ink); doc.text(row.value, right, rowY, { align: 'right' });
-  });
-  const grandY = summaryY + 14 + summaryRows.length * 16;
-  doc.setFillColor(...GOLD); doc.roundedRect(summaryX, grandY - 12, summaryWidth, 30, 9, 9, 'F');
-  setFont(doc, 'bold', 7.6, INK); doc.text('GRAND TOTAL', summaryX + 11, grandY + 7);
-  setFont(doc, 'bold', 11, INK); doc.text(`Rs. ${money(totals.grandTotal)}`, right - 11, grandY + 7, { align: 'right' });
-  const signatureY = grandY + 34;
-  doc.setDrawColor(...rule); doc.setLineWidth(0.6); doc.line(summaryX + 30, signatureY, right, signatureY);
-  setFont(doc, 'normal', 7.2, MUTED);
-  doc.text(`Authorised signature for ${shopName}`, right, signatureY + 10, { align: 'right' });
+function signature(doc: jsPDF, shop: Shop | null | undefined, y: number, width: number) {
+  const right = pageRight(doc);
+  const line = write(doc, `For ${shopNameOf(shop)}`, right, y, { size: 8.5, color: SOFT, align: 'right', width, leading: 12 }) + 30;
+  rule(doc, line, right - Math.min(width, 150), right, MUTED);
+  return write(doc, 'Authorised signature', right, line + 13, { size: 8, color: MUTED, align: 'right' });
+}
 
-  const totalPages = doc.getNumberOfPages();
-  for (let page = 1; page <= totalPages; page++) {
+/** Page numbers everywhere, and from page two what the paper is. Runs last, once the pages are known. */
+function finish(doc: jsPDF, shop: Shop | null | undefined, title: string, number: string, note: string) {
+  const right = pageRight(doc);
+  const height = doc.internal.pageSize.getHeight();
+  const pages = doc.getNumberOfPages();
+  for (let page = 1; page <= pages; page += 1) {
     doc.setPage(page);
     if (page > 1) {
-      setFont(doc, 'bold', 8, ink); doc.text(shopName, margin, 24);
-      setFont(doc, 'normal', 8, GOLD); doc.text(`TAX INVOICE  ·  ${text(sale.invoiceNumber)}`, right, 24, { align: 'right' });
-      doc.setDrawColor(...rule); doc.setLineWidth(0.55); doc.line(margin, 32, right, 32);
+      setStyle(doc, { size: 8.5, bold: true });
+      doc.text(fit(doc, plain(shopNameOf(shop)), 280), MARGIN, 34);
+      write(doc, [title, number].filter(Boolean).join('  ·  '), right, 34, { size: 8.5, color: MUTED, align: 'right' });
+      rule(doc, 43);
     }
-    if (page > 1) {
-      setFont(doc, 'normal', 7.2, MUTED); doc.text('Computer generated invoice', margin, pageHeight - 19);
-      doc.text(`Page ${page} of ${totalPages}`, right, pageHeight - 19, { align: 'right' });
-    }
+    rule(doc, height - 38);
+    write(doc, note, MARGIN, height - 25, { size: 7.5, color: MUTED });
+    write(doc, `Page ${page} of ${pages}`, right, height - 25, { size: 7.5, color: MUTED, align: 'right' });
   }
   return doc;
 }
 
-export async function downloadInvoicePdf(sale: Sale, shop?: Shop | null) {
-  const doc = await createInvoicePdf(sale, shop);
-  doc.save(`${sale.invoiceNumber || 'tax-invoice'}.pdf`);
-}
+type CellAlign = 'left' | 'right';
 
-export async function createPurchasePdf(purchase: Purchase, shop?: Shop | null): Promise<jsPDF> {
-  const totals = transactionTotals(purchase);
-  return createTablePdf({
-    title: 'PURCHASE BILL',
-    subtitle: `${purchase.billNumber || purchase.supplierInvoiceNumber || 'Purchase'} · ${formatDate(purchase.invoiceDate)}`,
-    shop,
-    headers: ['DESCRIPTION', 'HSN', 'QTY', 'RATE', 'DISC.', 'GST', 'AMOUNT'],
-    rows: totals.lines.map((line) => [
-      `${line.name} (${line.unit})`, line.hsnCode || '—', formatNumber(line.quantity),
-      `Rs. ${money(line.rate)}`, `Rs. ${money(line.discount + line.allocatedDiscount)}`,
-      `Rs. ${money(line.tax)} (${formatNumber(line.gstRate)}%)`, `Rs. ${money(line.amount)}`,
-    ]),
-    summary: [
-      ['Supplier', text(purchase.supplier?.name, 'Supplier')],
-      ['Supplier invoice', text(purchase.supplierInvoiceNumber, purchase.billNumber)],
-      ['Taxable amount', `Rs. ${money(totals.taxableAmount)}`],
-      ['Total GST', `Rs. ${money(totals.totalGst)}`],
-      ['Grand total', `Rs. ${money(totals.grandTotal)}`],
-    ],
-    filename: purchase.billNumber || 'purchase-bill',
+function table(doc: jsPDF, startY: number, head: string[], body: string[][], aligns: CellAlign[], widths: Array<number | undefined>, size = 8.5) {
+  const padding = size < 8.5 ? 4 : 5;
+  autoTable(doc, {
+    startY,
+    margin: { left: MARGIN, right: MARGIN, top: TOP - 6, bottom: BOTTOM },
+    head: [head.map((value, index) => ({ content: plain(value).toUpperCase(), styles: { halign: aligns[index] } }))],
+    body: body.map((row) => row.map(plain)),
+    theme: 'plain',
+    showHead: 'everyPage',
+    rowPageBreak: 'avoid',
+    styles: {
+      font: 'helvetica',
+      fontSize: size,
+      textColor: INK,
+      cellPadding: { top: padding + 1.5, bottom: padding + 1.5, left: padding, right: padding },
+      lineColor: RULE,
+      lineWidth: { bottom: 0.5 },
+      valign: 'top',
+      overflow: 'linebreak',
+    },
+    headStyles: { fontSize: 6.8, fontStyle: 'bold', textColor: MUTED, lineColor: RULE, lineWidth: { bottom: 0.8 } },
+    // The text lines up with the margins: no padding outside the first and last column.
+    columnStyles: Object.fromEntries(head.map((_, index) => [index, { halign: aligns[index], ...(widths[index] ? { cellWidth: widths[index] } : {}) }])),
+    didParseCell: ({ cell, column }) => {
+      const padded = cell.styles.cellPadding;
+      if (typeof padded !== 'object' || Array.isArray(padded)) return;
+      if (column.index === 0) cell.styles.cellPadding = { ...padded, left: 0 };
+      if (column.index === head.length - 1) cell.styles.cellPadding = { ...padded, right: 0 };
+    },
   });
+  return (doc as jsPDF & { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? startY;
 }
 
-export async function downloadPurchasePdf(purchase: Purchase, shop?: Shop | null) {
-  const doc = await createPurchasePdf(purchase, shop);
-  downloadPdfDocument(doc, purchase.billNumber || 'purchase-bill');
+const newDocument = (landscape = false) => new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'pt', format: 'a4', compress: true });
+const stampFor = (status?: string) => (status === 'CANCELLED' ? 'Cancelled' : status === 'DRAFT' ? 'Draft' : undefined);
+
+function bankRows(shop?: Shop | null): Array<[string, string]> {
+  const rows: Array<[string, string | undefined]> = [
+    ['Account name', shop?.bankAccountName],
+    ['Account no.', shop?.bankAccountNumber],
+    ['Bank', [shop?.bankName, shop?.bankBranch].filter(Boolean).join(', ')],
+    ['IFSC', shop?.bankIfsc],
+    ['UPI', shop?.upiId],
+  ];
+  return rows.filter((row): row is [string, string] => !!row[1]?.trim());
 }
+
+async function billPdf(bill: Sale | Purchase, shop: Shop | null | undefined, isSale: boolean): Promise<jsPDF> {
+  const doc = newDocument();
+  const right = pageRight(doc);
+  const width = right - MARGIN;
+  const sale = bill as Sale;
+  const purchase = bill as Purchase;
+  const totals = transactionTotals(bill);
+  const title = isSale ? 'Tax invoice' : 'Purchase bill';
+  const number = (isSale ? sale.invoiceNumber : purchase.billNumber) || '';
+  const interState = bill.gstType === 'INTER_STATE';
+  const qr = isSale ? await loadPicture(shop?.upiQrUrl, 640) : null;
+
+  const headerBottom = await letterhead(doc, shop, title, number, stampFor(bill.status));
+  const party = isSale ? sale.customer : purchase.supplier;
+  const partyName = isSale ? sale.customer?.name || sale.customerName || 'Walk-in customer' : purchase.supplier?.name || 'Supplier';
+  const detailsX = MARGIN + width * 0.56;
+  const partyBottom = partyBlock(doc, isSale ? 'Billed to' : 'Bought from', partyName, party, party?.phone || (isSale ? sale.customerPhone : undefined), headerBottom + 20, width * 0.5);
+  const fieldsBottom = fieldGrid(
+    doc,
+    [
+      [isSale ? 'Invoice date' : 'Bill date', formatDate(bill.invoiceDate)],
+      ['Due date', bill.dueDate ? formatDate(bill.dueDate) : '—'],
+      ['Payment', bill.paymentType === 'CREDIT' ? 'On credit' : modeLabel(bill.paymentMode)],
+      ['GST', round(totals.totalGst) === 0 ? 'No GST / zero rated' : interState ? 'IGST' : 'CGST + SGST'],
+      ...(!isSale && purchase.supplierInvoiceNumber ? [['Supplier bill no.', purchase.supplierInvoiceNumber] as [string, string]] : []),
+    ],
+    detailsX,
+    headerBottom + 20,
+  );
+
+  const discounted = totals.lines.some((line) => line.discount + line.allocatedDiscount > 0);
+  const columns: Array<{ head: string; align: CellAlign; width?: number; cell: (line: (typeof totals.lines)[number]) => string }> = [
+    { head: 'Item', align: 'left', cell: (line) => (line.description && line.description !== line.name ? `${line.name}\n${line.description}` : line.name) },
+    { head: 'HSN', align: 'left', width: 50, cell: (line) => line.hsnCode || '—' },
+    { head: 'Qty', align: 'right', width: 52, cell: (line) => `${formatNumber(line.quantity)} ${line.unit}` },
+    { head: 'Rate', align: 'right', width: 64, cell: (line) => amount(line.rate) },
+    ...(discounted ? [{ head: 'Discount', align: 'right' as const, width: 58, cell: (line: (typeof totals.lines)[number]) => amount(line.discount + line.allocatedDiscount) }] : []),
+    { head: 'GST', align: 'right', width: 58, cell: (line) => `${amount(line.tax)}\n(${formatNumber(line.gstRate)}%)` },
+    { head: 'Amount', align: 'right', width: 72, cell: (line) => amount(line.amount) },
+  ];
+  const tableBottom = table(
+    doc,
+    Math.max(partyBottom, fieldsBottom) + 8,
+    columns.map((column) => column.head),
+    totals.lines.map((line) => columns.map((column) => column.cell(line))),
+    columns.map((column) => column.align),
+    columns.map((column) => column.width),
+  );
+
+  const sumWidth = 208;
+  const sumX = right - sumWidth;
+  const leftWidth = width - sumWidth - 36;
+  const sums: Array<[string, string]> = [
+    ['Subtotal', money(totals.subTotal)],
+    ...(totals.totalDiscount > 0 ? [['Discount', money(-totals.totalDiscount)] as [string, string]] : []),
+    ['Taxable value', money(totals.taxableAmount)],
+    ...((interState ? [['IGST', money(totals.igst)]] : [['CGST', money(totals.cgst)], ['SGST', money(totals.sgst)]]) as Array<[string, string]>),
+    ...(round(totals.roundOff) !== 0 ? [['Round off', money(totals.roundOff)] as [string, string]] : []),
+  ];
+  const paid = asNumber(bill.paidAmount);
+  const drawSums = (target: jsPDF, y: number) => {
+    let next = y;
+    const row = (name: string, value: string, strong = false) => {
+      write(target, name, sumX, next, { size: strong ? 10 : 8.8, bold: strong, color: strong ? INK : SOFT });
+      write(target, value, right, next, { size: strong ? 13 : 8.8, bold: strong, align: 'right' });
+      next += strong ? 17 : 14.5;
+    };
+    sums.forEach(([name, value]) => row(name, value));
+    rule(target, next - 5, sumX, right, INK);
+    next += 11;
+    row('Total', money(totals.grandTotal), true);
+    if (bill.status === 'COMPLETED' && bill.balanceAmount !== undefined) {
+      row(isSale ? 'Received' : 'Paid', money(paid));
+      if (asNumber(bill.balanceAmount) > 0) row('Balance due', money(bill.balanceAmount));
+    }
+    return isSale ? signature(target, shop, next + 18, sumWidth) : next;
+  };
+  const drawLeft = (target: jsPDF, y: number) => {
+    let next = write(target, amountInWords(totals.grandTotal), MARGIN, label(target, 'Amount in words', MARGIN, y), { size: 9.5, bold: true, width: leftWidth, leading: 13 });
+    if (!isSale) return next;
+    next = write(target, shop?.invoiceFooter?.trim() || 'Thank you for your business.', MARGIN, next + 5, { size: 8.5, color: SOFT, width: leftWidth, leading: 12 });
+    const bank = bankRows(shop);
+    const qrSize = qr ? 72 : 0;
+    if (!bank.length && !qr) return next;
+    const top = next + 14;
+    let bankBottom = top;
+    if (bank.length) {
+      bankBottom = label(target, 'Bank details', MARGIN, top);
+      const valueWidth = leftWidth - 64 - (qr ? qrSize + 16 : 0);
+      for (const [name, value] of bank) {
+        write(target, name, MARGIN, bankBottom, { size: 8, color: MUTED });
+        bankBottom = write(target, value, MARGIN + 64, bankBottom, { size: 8, width: valueWidth, leading: 11 }) + 1.5;
+      }
+    }
+    if (!qr) return bankBottom;
+    const qrX = bank.length ? MARGIN + leftWidth - qrSize : MARGIN;
+    label(target, 'Scan to pay', qrX, top);
+    place(target, qr, qrX, top + 6, qrSize);
+    return Math.max(bankBottom, top + 6 + qrSize + 8);
+  };
+  const blockHeight = Math.max(heightOf(drawSums), heightOf(drawLeft));
+  const blockTop = room(doc, tableBottom + 24, blockHeight);
+  let y = Math.max(drawSums(doc, blockTop), drawLeft(doc, blockTop)) + 18;
+  if (bill.notes?.trim()) y = flow(doc, 'Notes', bill.notes, y);
+  if (isSale && shop?.termsAndConditions?.trim()) flow(doc, 'Terms and conditions', shop.termsAndConditions, y);
+  return finish(doc, shop, title, number, isSale ? 'Computer generated invoice' : 'Computer generated purchase bill');
+}
+
+export const createInvoicePdf = (sale: Sale, shop?: Shop | null) => billPdf(sale, shop, true);
+export const createPurchasePdf = (purchase: Purchase, shop?: Shop | null) => billPdf(purchase, shop, false);
 
 export async function createPaymentReceiptPdf(payment: Payment, shop?: Shop | null): Promise<jsPDF> {
-  const partyName = payment.customer?.name || payment.supplier?.name || 'Unallocated payment';
-  const receiptNumber = payment.paymentNumber || `PAY-${payment.id.slice(-8).toUpperCase()}`;
-  const isReceipt = payment.type === 'RECEIVED';
-  return createTablePdf({
-    title: isReceipt ? 'PAYMENT RECEIPT' : 'PAYMENT VOUCHER',
-    subtitle: `${receiptNumber} · ${formatDate(payment.paymentDate)}`,
-    shop,
-    headers: ['DETAIL', 'INFORMATION'],
-    rows: [
-      ['Received from / Paid to', partyName],
-      ['Payment date', formatDate(payment.paymentDate)],
-      ['Payment method', payment.paymentMode.replace('_', ' ')],
+  const doc = newDocument();
+  const right = pageRight(doc);
+  const width = right - MARGIN;
+  const received = payment.type === 'RECEIVED';
+  const adjustment = payment.paymentMode === 'ADJUSTMENT';
+  const title = adjustment ? 'Balance adjustment' : received ? 'Receipt' : 'Payment voucher';
+  const number = paymentNumber(payment);
+  const party = payment.customer || payment.supplier;
+
+  const headerBottom = await letterhead(doc, shop, title, number);
+  const partyBottom = partyBlock(doc, adjustment ? 'Account' : received ? 'Received from' : 'Paid to', party?.name || 'Not linked to anyone', party, party?.phone, headerBottom + 20, width * 0.5);
+  const fieldsBottom = fieldGrid(
+    doc,
+    [
+      ['Date', formatDate(payment.paymentDate)],
+      ['Payment mode', modeLabel(payment.paymentMode)],
       ['Reference', payment.reference || '—'],
-      ['Against', payment.sale?.invoiceNumber || payment.purchase?.billNumber || 'General ledger'],
-      ['Notes', payment.notes || '—'],
+      [received ? 'For invoice' : 'For bill', payment.sale?.invoiceNumber || payment.purchase?.billNumber || 'On account'],
     ],
-    summary: [[isReceipt ? 'AMOUNT RECEIVED' : 'AMOUNT PAID', `Rs. ${money(payment.amount)}`]],
-    filename: receiptNumber,
-  });
-}
-
-export async function downloadPaymentReceiptPdf(payment: Payment, shop?: Shop | null) {
-  const doc = await createPaymentReceiptPdf(payment, shop);
-  doc.save(`${(payment.paymentNumber || `PAY-${payment.id.slice(-8)}`).replace(/[\\/:*?"<>|]+/g, '-')}.pdf`);
-}
-
-export async function printPaymentReceiptPdf(payment: Payment, shop?: Shop | null) {
-  const doc = await createPaymentReceiptPdf(payment, shop);
-  const url = URL.createObjectURL(doc.output('blob'));
-  const printWindow = window.open(url, '_blank');
-  if (!printWindow) {
-    doc.save(`${payment.paymentNumber || 'payment-receipt'}.pdf`);
-    return;
-  }
-  printWindow.addEventListener('load', () => printWindow.print(), { once: true });
-  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-}
-
-export type WhatsAppPdfShareResult = 'shared' | 'downloaded' | 'cancelled';
-
-export async function sharePdfViaWhatsApp(doc: jsPDF, filename: string, phone: string, message: string, target = window.open('about:blank', '_blank')): Promise<WhatsAppPdfShareResult> {
-  const normalizedPhone = phone.replace(/\D/g, '').replace(/^0+/, '');
-  if (normalizedPhone.length < 8 || normalizedPhone.length > 15) {
-    target?.close();
-    throw new Error('A valid customer or supplier phone number is required for WhatsApp sharing.');
-  }
-  const safeFilename = `${filename.replace(/[\\/:*?"<>|]+/g, '-').replace(/\.pdf$/i, '') || 'document'}.pdf`;
-  const file = new File([doc.output('blob')], safeFilename, { type: 'application/pdf' });
-  let supportsFileShare = false;
-  try { supportsFileShare = typeof navigator.share === 'function' && !!navigator.canShare?.({ files: [file] }); } catch { supportsFileShare = false; }
-  if (supportsFileShare) {
-    try {
-      await navigator.share({ files: [file], title: safeFilename.replace(/\.pdf$/i, ''), text: message });
-      target?.close();
-      return 'shared';
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') { target?.close(); return 'cancelled'; }
-    }
-  }
-  doc.save(safeFilename);
-  if (target) target.location.href = whatsappContactUrl(phone, message);
-  else window.location.assign(whatsappContactUrl(phone, message));
-  return 'downloaded';
-}
-
-export async function sharePaymentReceiptViaWhatsApp(payment: Payment, shop?: Shop | null, recipient?: { name?: string; phone?: string }) {
-  const receiptNumber = payment.paymentNumber || `PAY-${payment.id.slice(-8).toUpperCase()}`;
-  const partyName = recipient?.name || payment.customer?.name || payment.supplier?.name || 'there';
-  const phone = recipient?.phone || payment.customer?.phone || payment.supplier?.phone || '';
-  if (phone.replace(/\D/g, '').replace(/^0+/, '').length < 8) throw new Error('Add a valid customer or supplier phone number before sharing this receipt on WhatsApp.');
-  const target = window.open('about:blank', '_blank');
-  const amount = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(payment.amount);
-  const message = `Hello ${partyName}, here is the ${payment.type === 'RECEIVED' ? 'receipt' : 'payment voucher'} ${receiptNumber} for ${amount} dated ${formatDate(payment.paymentDate)}. Thank you — ${shop?.name || 'Power Point Electricals'}.`;
-  try {
-    const doc = await createPaymentReceiptPdf(payment, shop);
-    return await sharePdfViaWhatsApp(doc, receiptNumber, phone, message, target);
-  } catch (error) {
-    target?.close();
-    throw error;
-  }
+    MARGIN + width * 0.56,
+    headerBottom + 20,
+  );
+  let y = Math.max(partyBottom, fieldsBottom) + 8;
+  rule(doc, y, MARGIN, right, INK);
+  y += 28;
+  write(doc, adjustment ? 'Adjustment' : received ? 'Amount received' : 'Amount paid', MARGIN, y, { size: 11, bold: true });
+  write(doc, money(payment.amount), right, y + 2, { size: 18, bold: true, align: 'right' });
+  y = write(doc, amountInWords(Math.abs(asNumber(payment.amount))), MARGIN, y + 18, { size: 9, color: SOFT, width: width * 0.6, leading: 13 }) + 6;
+  rule(doc, y);
+  y += 24;
+  if (payment.notes?.trim()) y = flow(doc, 'Notes', payment.notes, y);
+  signature(doc, shop, room(doc, y + 14, 70), 220);
+  return finish(doc, shop, title, number, `Computer generated ${adjustment ? 'record' : received ? 'receipt' : 'voucher'}`);
 }
 
 export interface TablePdfOptions {
   title: string;
   subtitle?: string;
   shop?: Shop | null;
+  /** Whose account it is, for a statement. */
+  party?: Customer | Supplier;
   headers: string[];
   rows: Array<Array<string | number | null | undefined>>;
   summary?: Array<[string, string]>;
-  filename: string;
 }
 
-export async function createTablePdf({ title, subtitle, shop, headers, rows, summary = [] }: TablePdfOptions): Promise<jsPDF> {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4', compress: true });
-  const pageWidth = doc.internal.pageSize.getWidth(), pageHeight = doc.internal.pageSize.getHeight();
-  const margin = 36, right = pageWidth - margin;
-  doc.setFillColor(...GOLD); doc.rect(0, 0, pageWidth, 3, 'F');
-  const logo = await loadLogo(shop?.logoUrl);
-  drawLogo(doc, logo, margin, 20, 38);
-  setFont(doc, 'bold', 12, INK); doc.text(fitText(doc, text(shop?.name, 'POWER POINT ELECTRICALS'), pageWidth - margin * 2 - 46), margin + 46, 35);
-  setFont(doc, 'normal', 8, MUTED);
-  const contact = [shop?.address, [shop?.city, shop?.state, shop?.pincode].filter(Boolean).join(', ')].filter(Boolean).join(' · ');
-  if (contact) doc.text(fitText(doc, contact, pageWidth - margin * 2 - 46), margin + 46, 49);
-  doc.setDrawColor(...BORDER_WARM); doc.setLineWidth(.6); doc.line(margin, 68, right, 68);
-  setFont(doc, 'bold', 17, GOLD); doc.text(fitText(doc, title, pageWidth - margin * 2), margin, 94);
-  if (subtitle) { setFont(doc, 'normal', 8.5, MUTED); doc.text(fitText(doc, subtitle, pageWidth - margin * 2), margin, 109); }
-  const summaryY = subtitle ? 130 : 118;
-  if (summary.length) {
-    summary.forEach(([label, value], index) => {
-      const x = margin + index * ((pageWidth - margin * 2) / summary.length);
-      setFont(doc, 'normal', 7.5, MUTED); doc.text(label, x, summaryY);
-      setFont(doc, 'bold', 9, INK); doc.text(fitText(doc, value, (pageWidth - margin * 2) / summary.length - 8), x, summaryY + 14);
+/** Reports and statements. Columns of figures are lined up on the right by themselves. */
+export async function createTablePdf({ title, subtitle = '', shop, party, headers, rows, summary = [] }: TablePdfOptions): Promise<jsPDF> {
+  const doc = newDocument(headers.length > 7);
+  const right = pageRight(doc);
+  const width = right - MARGIN;
+  let y = (await letterhead(doc, shop, title, subtitle)) + 22;
+  if (party) y = partyBlock(doc, 'Account of', party.name, party, party.phone, y, width) + 12;
+  for (let index = 0; index < summary.length; index += 4) {
+    const group = summary.slice(index, index + 4);
+    const column = width / Math.min(4, summary.length);
+    const ends = group.map(([name, value], position) => {
+      const x = MARGIN + position * column;
+      return write(doc, value, x, label(doc, name, x, y) + 1, { size: 11, bold: true, width: column - 10, leading: 14 });
     });
+    y = Math.max(...ends) + 10;
   }
-  const startY = summary.length ? summaryY + 32 : summaryY;
-  autoTable(doc, {
-    startY, margin: { left: margin, right: margin, top: 42, bottom: 36 },
-    head: [headers], body: rows.map((row) => row.map((value) => String(value ?? '—'))),
-    theme: 'plain', showHead: 'everyPage', rowPageBreak: 'avoid',
-    styles: { font: 'helvetica', fontSize: 7.5, textColor: INK, cellPadding: 5, lineColor: BORDER, lineWidth: { bottom: .35 }, overflow: 'linebreak', valign: 'middle' },
-    headStyles: { fillColor: CREAM, textColor: MUTED, fontStyle: 'bold', fontSize: 7, lineColor: BORDER_WARM, lineWidth: { bottom: .6 } },
-    alternateRowStyles: { fillColor: ALT_ROW },
-  });
-  const totalPages = doc.getNumberOfPages();
-  for (let page = 1; page <= totalPages; page++) {
-    doc.setPage(page); doc.setDrawColor(...BORDER_WARM); doc.line(margin, pageHeight - 27, right, pageHeight - 27);
-    setFont(doc, 'normal', 7, MUTED); doc.text(`${text(shop?.name, 'Power Point Electricals')} · Computer generated`, margin, pageHeight - 15);
-    doc.text(`Page ${page} of ${totalPages}`, right, pageHeight - 15, { align: 'right' });
+  const body = rows.map((row) => row.map((value) => String(value ?? '—')));
+  const isFigure = (value: string) => /^[-−]?(₹|Rs\.)?\s?[\d,]+(\.\d+)?\s?(%|Dr|Cr)?$/.test(value);
+  const aligns = headers.map((): CellAlign => 'left');
+  for (let column = headers.length - 1; body.length && column >= 0; column -= 1) {
+    const values = body.map((row) => row[column]).filter((value) => value && value !== '—');
+    // A column with nothing in it follows its neighbour, as "Paid" does beside "Balance".
+    if (values.length ? values.every(isFigure) : aligns[column + 1] === 'right') aligns[column] = 'right';
   }
-  return doc;
+  table(doc, summary.length ? y + 2 : y - 8, headers, body.length ? body : [headers.map((_, index) => (index ? '' : 'Nothing to show for these dates'))], aligns, [], 8);
+  return finish(doc, shop, title, subtitle, 'Computer generated report');
 }
 
-export async function downloadTablePdf(options: TablePdfOptions) {
-  const doc = await createTablePdf(options);
-  doc.save(`${options.filename.replace(/[\\/:*?"<>|]+/g, '-').replace(/\.pdf$/i, '') || 'report'}.pdf`);
+/** A name every system accepts: "INV/2026/01" becomes "INV-2026-01.pdf". */
+export function pdfFilename(name: string) {
+  return `${name.replace(/[\\/:*?"<>|]+/g, '-').replace(/\.pdf$/i, '').trim() || 'document'}.pdf`;
 }
 
 export function downloadPdfDocument(doc: jsPDF, filename: string) {
-  doc.save(`${filename.replace(/[\\/:*?"<>|]+/g, '-').replace(/\.pdf$/i, '') || 'document'}.pdf`);
-}
-
-export function whatsappContactUrl(phone: string, message: string) {
-  let normalized = phone.replace(/\D/g, '').replace(/^0+/, '');
-  if (normalized.length === 10) normalized = `91${normalized}`;
-  return `https://wa.me/${normalized}?text=${encodeURIComponent(message)}`;
-}
-
-export function emailDraftUrl(email: string, subject: string, body: string) {
-  return `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-}
-
-export async function printInvoicePdf(sale: Sale, shop?: Shop | null) {
-  const doc = await createInvoicePdf(sale, shop);
-  const blob = doc.output('blob');
-  const url = URL.createObjectURL(blob);
-  const printWindow = window.open(url, '_blank');
-  if (!printWindow) {
-    doc.save(`${sale.invoiceNumber || 'tax-invoice'}.pdf`);
-    URL.revokeObjectURL(url);
-    throw new Error('Your browser blocked the print window. The PDF was downloaded instead.');
-  }
-  printWindow.addEventListener('load', () => {
-    printWindow.focus();
-    printWindow.print();
-  });
-  window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-}
-
-export function whatsappInvoiceUrl(sale: Sale, shop?: Shop | null) {
-  const phone = (sale.customer?.phone || sale.customerPhone || '').replace(/\D/g, '').replace(/^0/, '');
-  const total = sale.grandTotal ?? sale.totalAmount;
-  const message = [`Asalamualaikum ${sale.customer?.name || sale.customerName || ''},`, '', `Invoice: ${sale.invoiceNumber}`, `Date: ${formatDate(sale.invoiceDate)}`, `Amount: Rs. ${formatNumber(total)}`, `Balance: Rs. ${formatNumber(sale.balanceAmount || 0)}`, '', `Thank you for shopping with ${shop?.name || 'us'}.`].join('\n');
-  return whatsappContactUrl(phone, message);
+  doc.save(pdfFilename(filename));
 }

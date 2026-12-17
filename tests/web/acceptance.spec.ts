@@ -1,27 +1,21 @@
 import { test, expect } from '@playwright/test';
 import { stat } from 'node:fs/promises';
-
-const API_URL = (process.env.API_URL ?? 'http://localhost:4000/api').replace(/\/$/, '');
+import { addItem, API_URL, expectNoOverflow, pick, signIn } from './helpers';
 
 test('login, live reports, ledger, PDF, theme, and responsive layout', async ({ page }) => {
   const runtimeErrors: string[] = [];
   page.on('pageerror', (error) => runtimeErrors.push(error.message));
 
-  await page.goto('/login');
-  await page.getByRole('button', { name: /Owner.*Click to autofill/i }).click();
-  await expect(page.getByLabel('Email address')).toHaveValue('owner@powerpoint.local');
-  await expect(page.getByLabel('Password', { exact: true })).toHaveValue('Demo@123');
-  await page.getByRole('button', { name: 'Sign in to dashboard' }).click();
-  await page.waitForURL('**/dashboard');
+  await signIn(page);
   await expect(page.getByRole('heading', { name: /Good to see you/i })).toBeVisible();
   await expect(page.getByText("Today's sales", { exact: true })).toBeVisible();
   await expect(page.getByText('Low stock alert', { exact: true })).toBeVisible();
   await expect(page.getByText("Today's purchases", { exact: true })).toBeVisible();
-  await expect(page.getByText('Recent purchases', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recent purchases', exact: true })).toBeVisible();
 
   await page.goto('/sales');
   await expect(page.getByRole('heading', { name: 'Sales & invoices', exact: true })).toBeVisible();
-  const firstInvoice = page.locator('table tbody tr').filter({ hasText: 'Completed' }).first().locator('button').first();
+  const firstInvoice = page.locator('table tbody tr').first().getByRole('link').first();
   await expect(firstInvoice).toBeVisible();
   await firstInvoice.click();
   await page.waitForURL(/\/sales\/[a-f\d]{24}$/i);
@@ -34,47 +28,48 @@ test('login, live reports, ledger, PDF, theme, and responsive layout', async ({ 
   expect((await stat(path!)).size).toBeGreaterThan(1_000);
 
   await page.goto('/reports');
-  for (const label of ['Dashboard', 'GSTR-1', 'GSTR-3B', 'Stock', 'Profit & Loss']) {
+  for (const label of ['Overview', 'GSTR-1', 'GSTR-3B', 'Stock', 'Profit & Loss']) {
     const tab = page.getByRole('tab', { name: label, exact: true });
     await tab.click();
     await expect(tab).toHaveAttribute('aria-selected', 'true');
     await page.waitForLoadState('networkidle');
-    await expect(page.getByText('Couldn’t load this data', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('This could not be loaded', { exact: true })).toHaveCount(0);
   }
 
   await page.goto('/items/new');
   await page.getByLabel('HSN code').fill('8539');
-  await page.getByLabel('HSN code').press('Tab');
-  await expect(page.getByLabel('GST rate')).toHaveValue('12');
+  // The usual rate for the code is only suggested. New items start at 0% until the shop picks one.
+  await expect(page.getByLabel('GST rate')).toHaveValue('0');
+  await page.getByRole('button', { name: 'Use 18%', exact: true }).click();
+  await expect(page.getByLabel('GST rate')).toHaveValue('18');
 
   await page.goto('/settings');
   for (const label of ['Shop Details', 'Users', 'Tax & Invoice', 'Backup']) {
     const tab = page.getByRole('tab', { name: label, exact: true });
     await tab.click();
     await expect(tab).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByText('Couldn’t load this data', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('This could not be loaded', { exact: true })).toHaveCount(0);
   }
 
   await page.goto('/customers');
-  const firstCustomer = page.locator('table tbody tr').first().locator('button').first();
+  const firstCustomer = page.locator('table tbody tr').first().getByRole('link').first();
   await expect(firstCustomer).toBeVisible();
   await firstCustomer.click();
   await page.waitForURL(/\/customers\/[a-f\d]{24}$/i);
   await page.getByRole('tab', { name: 'Statement', exact: true }).click();
-  await expect(page.getByText('Running Dr / Cr ledger', { exact: true })).toBeVisible();
   await expect(page.getByText('Closing balance', { exact: true })).toBeVisible();
 
   await page.goto('/dashboard');
   await page.getByRole('button', { name: 'Choose color theme' }).click();
-  await page.getByRole('button', { name: 'Dark', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Dark', exact: true }).click();
   await expect(page.locator('html')).toHaveClass(/dark/);
   await page.reload();
   await expect(page.locator('html')).toHaveClass(/dark/);
   await page.getByRole('button', { name: 'Choose color theme' }).click();
-  await page.getByRole('button', { name: 'Light', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Light', exact: true }).click();
   await expect(page.locator('html')).not.toHaveClass(/dark/);
   await page.getByRole('button', { name: 'Choose color theme' }).click();
-  await page.getByRole('button', { name: 'System', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'System', exact: true }).click();
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveClass(/dark/);
   await page.emulateMedia({ colorScheme: 'light' });
@@ -89,25 +84,19 @@ test('login, live reports, ledger, PDF, theme, and responsive layout', async ({ 
       await expect(page.getByRole('link', { name: 'Purchases', exact: true })).toBeVisible();
       await page.getByRole('complementary').getByRole('button', { name: 'Close navigation' }).click();
     }
-    const overflows = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-    expect(overflows, `Page overflow at ${width}px`).toBe(false);
+    await expectNoOverflow(page, `dashboard at ${width}px`);
   }
 
   for (const zoom of [80, 100, 125, 150]) {
     await page.evaluate((value) => { document.body.style.zoom = `${value}%`; }, zoom);
-    const overflows = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-    expect(overflows, `Page overflow at ${zoom}% zoom`).toBe(false);
+    await expectNoOverflow(page, `dashboard at ${zoom}% zoom`);
   }
 
   expect(runtimeErrors).toEqual([]);
 });
 
 test('expired sessions preserve and restore the requested destination', async ({ page }) => {
-  await page.goto('/login');
-  await page.getByLabel('Email address').fill('owner@powerpoint.local');
-  await page.getByLabel('Password', { exact: true }).fill('Demo@123');
-  await page.getByRole('button', { name: 'Sign in to dashboard' }).click();
-  await page.waitForURL('**/dashboard');
+  await signIn(page);
   await page.goto('/reports');
 
   const meResponse = await page.request.get(`${API_URL}/auth/me`);
@@ -119,7 +108,7 @@ test('expired sessions preserve and restore the requested destination', async ({
   const currentSession = sessionsBody.data.sessions.find((session: { isCurrent: boolean }) => session.isCurrent);
   expect(currentSession).toBeTruthy();
   const revokeResponse = await page.request.delete(`${API_URL}/auth/sessions/${currentSession.id}`, {
-    headers: { 'X-CSRF-Token': meBody.data.csrfToken },
+    headers: { 'X-CSRF-Token': meBody.data.csrfToken, Origin: new URL(page.url()).origin },
   });
   expect(revokeResponse.ok()).toBe(true);
 
@@ -134,20 +123,13 @@ test('expired sessions preserve and restore the requested destination', async ({
 });
 
 test('POS and purchase forms create cash, credit, and server-draft documents', async ({ page }) => {
-  await page.goto('/login');
-  await page.getByLabel('Email address').fill('owner@powerpoint.local');
-  await page.getByLabel('Password', { exact: true }).fill('Demo@123');
-  await page.getByRole('button', { name: 'Sign in to dashboard' }).click();
-  await page.waitForURL('**/dashboard');
+  await signIn(page);
 
   const startSale = async (payment: 'CASH' | 'CREDIT' | 'DRAFT') => {
     await page.goto('/sales/new');
-    await page.getByLabel('Customer (walk-in allowed)').selectOption({ index: 2 });
-    await page.getByPlaceholder('Scan barcode or search inventory…').fill('Philips 9W');
-    const item = page.locator('button[type="button"]').filter({ hasText: 'Philips 9W LED Bulb' }).first();
-    await expect(item).toBeVisible();
-    await item.click();
-    if (payment === 'CREDIT') await page.getByLabel('Payment type').selectOption('CREDIT');
+    await pick(page, 'Customer', 'Sharma Constructions');
+    await addItem(page, 'Philips 9W LED Bulb');
+    if (payment === 'CREDIT') await page.getByText('On credit', { exact: true }).click();
     if (payment === 'CASH') await expect(page.getByLabel('Amount received')).not.toHaveValue('0');
     await page.getByRole('button', { name: payment === 'DRAFT' ? 'Save as draft' : 'Complete sale', exact: true }).click();
     await page.waitForURL(/\/sales\/[a-f\d]{24}$/i);
@@ -160,13 +142,9 @@ test('POS and purchase forms create cash, credit, and server-draft documents', a
   await startSale('DRAFT');
 
   await page.goto('/purchases/new');
-  const savedSupplier = page.locator('select[name="supplierId"] option').filter({ hasText: 'Maharashtra Cable Distributors' }).first();
-  await page.locator('select[name="supplierId"]').selectOption(await savedSupplier.getAttribute('value'));
+  await pick(page, 'Supplier', 'Maharashtra Cable Distributors');
   await page.getByLabel('Supplier bill no.').fill(`E2E-${Date.now()}`);
-  await page.getByPlaceholder('Scan barcode or search inventory…').fill('Philips 9W');
-  const purchaseItem = page.locator('button[type="button"]').filter({ hasText: 'Philips 9W LED Bulb' }).first();
-  await expect(purchaseItem).toBeVisible();
-  await purchaseItem.click();
+  await addItem(page, 'Philips 9W LED Bulb');
   await expect(page.getByLabel('Amount paid')).not.toHaveValue('0');
   await page.getByRole('button', { name: 'Complete purchase', exact: true }).click();
   await page.waitForURL(/\/purchases\/[a-f\d]{24}$/i);
@@ -174,21 +152,18 @@ test('POS and purchase forms create cash, credit, and server-draft documents', a
 });
 
 test('custom customer, custom item, GST toggle, and dropdown interactions', async ({ page }) => {
-  await page.goto('/login');
-  await page.getByLabel('Email address').fill('owner@powerpoint.local');
-  await page.getByLabel('Password', { exact: true }).fill('Demo@123');
-  await page.getByRole('button', { name: 'Sign in to dashboard' }).click();
-  await page.waitForURL('**/dashboard');
+  await signIn(page);
   await page.goto('/sales/new');
   const gstToggle = page.getByRole('switch', { name: 'Apply GST' });
   if (await gstToggle.getAttribute('aria-checked') !== 'true') await gstToggle.click();
   await expect(gstToggle).toHaveAttribute('aria-checked', 'true');
 
-  await page.getByLabel('Customer (walk-in allowed)').selectOption('__custom__');
-  await page.getByLabel('Custom customer name').fill('Playwright Custom Customer');
-  await page.getByLabel('Customer phone (optional)').fill('9999999999');
+  const customer = `Playwright Customer ${Date.now()}`;
+  await page.getByRole('combobox', { name: 'Customer', exact: true }).fill(customer);
+  await page.getByRole('option').filter({ hasText: customer }).first().click();
+  await page.getByLabel('Phone (optional)').fill(`9${String(Date.now()).slice(-9)}`);
 
-  const search = page.getByPlaceholder('Scan barcode or search inventory…');
+  const search = page.getByRole('combobox', { name: 'Search or scan an item' });
   await search.focus();
   await expect(page.getByTestId('inventory-results')).toBeVisible();
   await page.getByRole('heading', { name: 'New sale', exact: true }).click();
@@ -222,9 +197,9 @@ test('custom customer, custom item, GST toggle, and dropdown interactions', asyn
   await expect(page.getByLabel('Amount received')).toHaveValue('450');
   await page.getByRole('button', { name: 'Complete sale', exact: true }).click();
   await page.waitForURL(/\/sales\/[a-f\d]{24}$/i);
-  await expect(page.getByText('Playwright Custom Customer', { exact: true })).toBeVisible();
+  await expect(page.getByText(customer, { exact: true }).first()).toBeVisible();
   await expect(page.getByText('No GST / zero rated', { exact: true })).toBeVisible();
-  await expect(page.getByText('On-site labour', { exact: true })).toBeVisible();
+  await expect(page.getByRole('table').getByText('On-site labour', { exact: true })).toBeVisible();
 
   const downloadEvent = page.waitForEvent('download', { timeout: 30_000 });
   await page.getByRole('button', { name: 'PDF', exact: true }).click();

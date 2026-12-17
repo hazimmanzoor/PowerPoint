@@ -1,4 +1,20 @@
-import Link from 'next/link';
-import { ArrowLeft } from 'lucide-react';
-import { BrandEmblem } from '@/components/brand-emblem';
-export default function NotFound() { return <main className="relative grid min-h-screen place-items-center overflow-hidden p-6"><div className="glass-panel relative max-w-md rounded-xl p-8 text-center"><BrandEmblem alt="Power Point Electricals" width={72} height={72} className="mx-auto rounded-2xl object-cover shadow-md" /><p className="font-headline mt-6 text-7xl font-extrabold tracking-tight text-light-primary dark:text-dark-primary">404</p><h1 className="font-headline mt-2 text-2xl font-bold tracking-tight">Connection not found</h1><p className="mt-3 text-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">The page you requested is off the grid or has moved.</p><Link href="/dashboard" className="glass-pill-primary mt-6 inline-flex h-11 items-center gap-2 px-5 text-sm font-semibold"><ArrowLeft className="h-4 w-4" />Back to dashboard</Link></div></main>; }
+import type { Metadata } from 'next';
+import { StatusPage } from '@/components/status-page';
+import { ButtonLink } from '@/components/ui';
+
+export const metadata: Metadata = { title: 'Page not found' };
+
+export default function NotFound() {
+  return (
+    <StatusPage
+      title="This page doesn’t exist"
+      action={
+        <ButtonLink href="/dashboard" size="lg">
+          Go to dashboard
+        </ButtonLink>
+      }
+    >
+      <p>The link may be old, or the address may have a typing mistake.</p>
+    </StatusPage>
+  );
+}

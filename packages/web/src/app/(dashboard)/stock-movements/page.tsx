@@ -1,64 +1,157 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Download, FileText, Search } from 'lucide-react';
-import { PageHeader, QueryError, SearchInput } from '@/components/shared';
-import { Button, Card, CardHeader, EmptyState, FilterPopover, Input, Select, StatCard, Table, type TableColumn } from '@/components/ui';
+import { useMemo } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { ExportMenu, PagedTable, ReportBar, ReportNote, type ExportColumn } from '@/components/report-parts';
+import { PageHeader, PeriodPicker, QueryError, RecordLink, SearchInput, Toolbar } from '@/components/shared';
+import { Button, Card, EmptyState, Select, Stat, StatGrid, type TableColumn } from '@/components/ui';
+import { useSearchText, useUrlState } from '@/lib/hooks';
+import { describePeriod, periodFor } from '@/lib/period';
+import { reportFilename } from '@/lib/reports';
 import { reportService } from '@/lib/services';
-import { downloadBlob, formatDate, formatNumber, toDateInput } from '@/lib/utils';
-import { downloadTablePdf } from '@/lib/pdf';
-import { useStore } from '@/lib/store';
-import { getErrorMessage } from '@/lib/errors';
-import { useDebouncedValue } from '@/lib/hooks';
+import { cn, formatNumber, getId, shortDate } from '@/lib/utils';
 import type { StockMovementEntry } from '@/lib/types';
 
-const monthStart = () => toDateInput(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+const signed = (entry: StockMovementEntry) => `${entry.direction === 'IN' ? '+' : '−'}${formatNumber(entry.quantity)}`;
+const kind = (entry: StockMovementEntry) => (entry.source === 'SALE' ? 'Sale' : 'Purchase');
+
+const EXPORT: ExportColumn<StockMovementEntry>[] = [
+  { header: 'Date', value: (entry) => entry.date, as: 'date' },
+  { header: 'Item', value: (entry) => entry.itemName },
+  { header: 'SKU', value: (entry) => entry.sku },
+  { header: 'Entry', value: kind },
+  { header: 'Number', value: (entry) => entry.reference },
+  { header: 'Party', value: (entry) => entry.party },
+  { header: 'Quantity', value: (entry) => (entry.direction === 'IN' ? entry.quantity : -entry.quantity), as: 'number' },
+  { header: 'Unit', value: (entry) => entry.unit },
+];
+const SORTS: Record<string, (a: StockMovementEntry, b: StockMovementEntry) => number> = {
+  newest: (a, b) => b.date.localeCompare(a.date),
+  oldest: (a, b) => a.date.localeCompare(b.date),
+  item: (a, b) => a.itemName.localeCompare(b.itemName),
+  quantity: (a, b) => b.quantity - a.quantity,
+};
+
+const COLUMNS: TableColumn<StockMovementEntry>[] = [
+  {
+    key: 'item',
+    header: 'Item',
+    fill: true,
+    cell: (entry) => (
+      <>
+        <p className="truncate font-medium">{entry.itemName}</p>
+        <p className="truncate text-13 text-ink-3">
+          <span className="md:hidden">
+            {shortDate(entry.date)} · {entry.reference}
+          </span>
+          <span className="hidden md:inline">{entry.sku || entry.barcode}</span>
+        </p>
+      </>
+    ),
+  },
+  { key: 'date', header: 'Date', mobile: 'hidden', cell: (entry) => <span className="whitespace-nowrap text-ink-2">{shortDate(entry.date)}</span> },
+  {
+    key: 'bill',
+    header: 'Bill',
+    mobile: 'hidden',
+    cell: (entry) => (
+      <RecordLink href={`${entry.source === 'SALE' ? '/sales' : '/purchases'}/${getId(entry).split(':')[0]}`} detail={<span className="inline-block max-w-48 truncate align-bottom">{entry.party}</span>}>
+        {entry.reference}
+      </RecordLink>
+    ),
+  },
+  {
+    key: 'quantity',
+    header: 'Quantity',
+    align: 'right',
+    mobile: 'value',
+    cell: (entry) => (
+      <>
+        <span className={cn('font-medium', entry.direction === 'IN' && 'text-success')}>{signed(entry)}</span> <span className="text-ink-3">{entry.unit}</span>
+      </>
+    ),
+  },
+];
 
 export default function StockMovementsPage() {
-  const [from, setFrom] = useState(monthStart());
-  const [to, setTo] = useState(toDateInput());
-  const [search, setSearch] = useState('');
-  const [sortBy, setSortBy] = useState('date-desc');
-  const debouncedSearch = useDebouncedValue(search);
-  const { shop, notify } = useStore();
-  const query = useQuery({ queryKey: ['reports', 'stock-movements', from, to, debouncedSearch], queryFn: () => reportService.stockMovements({ from, to, search: debouncedSearch || undefined }) });
-  const entries = useMemo(() => [...(query.data?.entries ?? [])].sort((a, b) => sortBy === 'date-asc' ? new Date(a.date).getTime() - new Date(b.date).getTime() : sortBy === 'item' ? a.itemName.localeCompare(b.itemName) : sortBy === 'quantity' ? b.quantity - a.quantity : new Date(b.date).getTime() - new Date(a.date).getTime()), [query.data?.entries, sortBy]);
-  const columns = useMemo<TableColumn<StockMovementEntry>[]>(() => [
-    { key: 'date', header: 'Date', className: 'whitespace-nowrap', cell: (row) => formatDate(row.date) },
-    { key: 'item', header: 'Item', cell: (row) => <div><p className="font-semibold">{row.itemName}</p><p className="mt-1 font-mono text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{row.sku || row.barcode || 'No SKU'}</p></div> },
-    { key: 'source', header: 'Movement', cell: (row) => <span className="rounded-lg border border-light-on-surface/15 dark:border-dark-on-surface/15 px-2 py-1 text-[10px] font-bold uppercase tracking-wide">{row.source}</span> },
-    { key: 'reference', header: 'Reference', className: 'font-mono text-xs', cell: (row) => row.reference },
-    { key: 'quantity', header: 'Quantity', headerClassName: 'text-right', className: 'text-right font-mono font-semibold', cell: (row) => <span className={row.direction === 'IN' ? 'text-success' : 'text-light-error dark:text-dark-error'}>{row.direction === 'IN' ? '+' : '−'}{formatNumber(row.quantity)} {row.unit}</span> },
-  ], []);
-  const exportCsv = () => {
-    const rows = [['Date', 'Item', 'SKU', 'Movement', 'Reference', 'Party', 'Direction', 'Quantity', 'Unit'], ...entries.map((row) => [row.date, row.itemName, row.sku || '', row.source, row.reference, row.party, row.direction, row.quantity, row.unit])];
-    const csv = rows.map((row) => row.map((value) => `"${String(value ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
-    downloadBlob(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }), `stock-movements-${from}-${to}.csv`);
-  };
-  const exportPdf = async () => {
-    if (!query.data) return;
-    try {
-      await downloadTablePdf({ title: 'Stock movement history', subtitle: `${from} to ${to}`, shop, filename: `stock-movements-${from}-${to}`,
-        headers: ['Date', 'Item', 'Movement', 'Reference', 'Quantity'],
-        rows: entries.map((row) => [formatDate(row.date), row.itemName, row.source, row.reference, `${row.direction === 'IN' ? '+' : '−'}${formatNumber(row.quantity)} ${row.unit}`]),
-        summary: [['Stock in', formatNumber(query.data.totals.stockIn)], ['Stock out', formatNumber(query.data.totals.stockOut)], ['Net movement', formatNumber(query.data.totals.netMovement)], ['Entries', String(query.data.totals.count)]],
-      });
-    } catch (error) { notify({ title: 'Stock movement PDF export failed', message: getErrorMessage(error), type: 'error' }); }
-  };
-
-  return <>
-    <PageHeader eyebrow="Inventory" title="Stock movements" description="Trace item quantities through completed purchase bills and sales invoices." actions={<div className="flex gap-2"><Button size="sm" variant="outline" onClick={exportCsv} disabled={!entries.length} leftIcon={<Download className="h-3.5 w-3.5" />}>CSV</Button><Button size="sm" variant="outline" onClick={() => void exportPdf()} disabled={!query.data || !entries.length} leftIcon={<FileText className="h-3.5 w-3.5" />}>PDF</Button></div>} />
-    <div className="mb-5 flex min-w-0 items-center gap-2"><SearchInput value={search} onChange={setSearch} placeholder="Search item, SKU, barcode or invoice…" className="min-w-0 flex-1 sm:w-80" /><FilterPopover activeCount={Number(from !== monthStart()) + Number(to !== toDateInput()) + Number(sortBy !== 'date-desc')}><Input type="date" label="From date" value={from} max={to} onChange={(event) => setFrom(event.target.value)} aria-label="From date" /><Input type="date" label="To date" value={to} min={from} max={toDateInput()} onChange={(event) => setTo(event.target.value)} aria-label="To date" /><Select value={sortBy} onChange={(event) => setSortBy(event.target.value)} options={[{ value: 'date-desc', label: 'Newest movement' }, { value: 'date-asc', label: 'Oldest movement' }, { value: 'item', label: 'Item A–Z' }, { value: 'quantity', label: 'Largest quantity' }]} /></FilterPopover></div>
-    {query.error ? <Card><QueryError error={query.error} onRetry={() => void query.refetch()} /></Card> : <>
-      <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard title="Stock received" value={formatNumber(query.data?.totals.stockIn)} icon={<ArrowDownLeft className="h-5 w-5" />} accent="green" loading={query.isLoading} />
-        <StatCard title="Stock sold" value={formatNumber(query.data?.totals.stockOut)} icon={<ArrowUpRight className="h-5 w-5" />} accent="red" loading={query.isLoading} />
-        <StatCard title="Net movement" value={formatNumber(query.data?.totals.netMovement)} icon={<ArrowLeftRight className="h-5 w-5" />} loading={query.isLoading} />
-        <StatCard title="Movement lines" value={formatNumber(query.data?.totals.count)} icon={<Search className="h-5 w-5" />} loading={query.isLoading} />
-      </div>
-      <Card className="overflow-hidden"><CardHeader><p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">{from} – {to}</p></CardHeader>{entries.length ? <Table columns={columns} data={entries} keyExtractor={(row) => row.id} loading={query.isLoading} minWidth={760} /> : <EmptyState compact title="No stock movements" description="Completed purchases and sales for the selected period will appear here." />}</Card>
-      {query.data?.basis && <p className="mt-3 text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">{query.data.basis}</p>}
-    </>}
-  </>;
+  const [{ from, to, search, sort }, setState] = useUrlState({ search: '', sort: 'newest', ...periodFor('month') });
+  const [text, setText] = useSearchText(search, (value) => setState({ search: value }));
+  const params = { from, to, search: search || undefined };
+  const query = useQuery({ queryKey: ['reports', 'stock-movements', params], queryFn: () => reportService.stockMovements(params), placeholderData: keepPreviousData });
+  const { data } = query;
+  const entries = useMemo(() => [...(data?.entries || [])].sort(SORTS[sort] || SORTS.newest), [data, sort]);
+  return (
+    <>
+      <PageHeader title="Stock movements" description="What came in with each purchase and went out with each sale." />
+      <ReportBar
+        action={
+          <ExportMenu
+            title="Stock movements"
+            subtitle={[describePeriod({ from, to }), search && `"${search}"`].filter(Boolean).join(' · ')}
+            filename={reportFilename('stock-movements', { from, to })}
+            columns={EXPORT}
+            rows={entries}
+            disabled={!data}
+            summary={[
+              ['Came in', formatNumber(data?.totals.stockIn)],
+              ['Went out', formatNumber(data?.totals.stockOut)],
+            ]}
+          />
+        }
+      >
+        <PeriodPicker value={{ from, to }} onChange={setState} />
+      </ReportBar>
+      <StatGrid columns={3} className="mb-5">
+        <Stat label="Came in" loading={query.isLoading} value={formatNumber(data?.totals.stockIn)} />
+        <Stat label="Went out" loading={query.isLoading} value={formatNumber(data?.totals.stockOut)} />
+        <Stat label="Entries" loading={query.isLoading} value={formatNumber(data?.totals.count)} />
+      </StatGrid>
+      <Card className="overflow-hidden">
+        <Toolbar>
+          <SearchInput value={text} onChange={setText} placeholder="Item, barcode, bill or party" className="min-w-0 flex-1 basis-40 sm:max-w-md" />
+          <Select
+            aria-label="Order"
+            containerClassName="w-40 sm:ml-auto"
+            value={sort}
+            onChange={(event) => setState({ sort: event.target.value })}
+            options={[
+              { value: 'newest', label: 'Newest first' },
+              { value: 'oldest', label: 'Oldest first' },
+              { value: 'item', label: 'Item A to Z' },
+              { value: 'quantity', label: 'Largest first' },
+            ]}
+          />
+        </Toolbar>
+        {query.error ? (
+          <QueryError error={query.error} onRetry={() => query.refetch()} />
+        ) : (
+          <PagedTable
+            caption="Stock movements"
+            columns={COLUMNS}
+            data={entries}
+            keyExtractor={getId}
+            loading={query.isLoading}
+            refreshing={query.isPlaceholderData}
+            empty={
+              search ? (
+                <EmptyState
+                  compact
+                  title={`Nothing for "${search}" in these dates`}
+                  description="Try other words, or a longer period."
+                  action={
+                    <Button size="sm" variant="secondary" onClick={() => setState(periodFor('year'))}>
+                      Look at the whole year
+                    </Button>
+                  }
+                />
+              ) : (
+                <EmptyState compact title="No stock moved in these dates" description="Completed purchases and sales appear here, item by item." />
+              )
+            }
+          />
+        )}
+      </Card>
+      <ReportNote>Only completed bills are listed. Opening stock and counts changed on the item page are not.</ReportNote>
+    </>
+  );
 }

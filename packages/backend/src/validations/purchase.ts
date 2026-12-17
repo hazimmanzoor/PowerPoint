@@ -1,6 +1,6 @@
 import { GstType, PaymentMode, PaymentStatus, PaymentType, PurchaseStatus } from "@prisma/client";
 import { z } from "zod";
-import { nonNegativeMoney, objectId, optionalDate, optionalText, paginationQuery } from "./common";
+import { clearableDate, nonNegativeMoney, objectId, optionalText, paginationQuery, queryBoolean, updateSchemaFor } from "./common";
 
 export const purchaseLineSchema = z.object({
   itemId: objectId,
@@ -15,7 +15,7 @@ export const purchaseCreateSchema = z.object({
   billNumber: z.string().trim().min(1).max(80).optional(),
   supplierBillNumber: z.string().trim().max(80).optional().nullable(),
   billDate: z.coerce.date(),
-  dueDate: optionalDate,
+  dueDate: clearableDate,
   gstType: z.enum(GstType),
   paymentType: z.enum(PaymentType),
   status: z.enum([PurchaseStatus.DRAFT, PurchaseStatus.COMPLETED]).optional(),
@@ -26,9 +26,7 @@ export const purchaseCreateSchema = z.object({
   items: z.array(purchaseLineSchema).min(1).max(200),
 });
 
-export const purchaseUpdateSchema = purchaseCreateSchema.partial().extend({
-  items: z.array(purchaseLineSchema).min(1).max(200).optional(),
-});
+export const purchaseUpdateSchema = updateSchemaFor(purchaseCreateSchema);
 
 export const purchaseQuerySchema = paginationQuery.extend({
   supplierId: objectId.optional(),
@@ -36,4 +34,5 @@ export const purchaseQuerySchema = paginationQuery.extend({
   paymentStatus: z.enum(PaymentStatus).optional(),
   paymentType: z.enum(PaymentType).optional(),
   gstType: z.enum(GstType).optional(),
+  hasBalance: queryBoolean.optional(),
 });

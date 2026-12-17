@@ -1,7 +1,7 @@
 import type { PartyType, PaymentDirection, PaymentMode } from "@prisma/client";
 import { Decimal } from "decimal.js";
 import type { z } from "zod";
-import { prisma } from "../db";
+import { runTransaction } from "../db";
 import type { paymentCreateSchema, paymentUpdateSchema } from "../validations/payment";
 import { AppError } from "../utils/errors";
 import { decimal, money, number, paymentStatus, toDatabase } from "../utils/money";
@@ -107,7 +107,7 @@ async function applyEffect(tx: Tx, payment: EffectPayment, multiplier: 1 | -1): 
 }
 
 export async function createPayment(shopId: string, userId: string, input: PaymentInput) {
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     const direction = input.direction ?? input.type ?? (input.partyType === "CUSTOMER" ? "RECEIPT" : "PAYMENT");
     const resolved = await resolvePayment(tx, shopId, { ...input, direction });
     await applyEffect(tx, resolved, 1);
@@ -132,11 +132,11 @@ export async function createPayment(shopId: string, userId: string, input: Payme
       }),
     });
     return tx.payment.findUniqueOrThrow({ where: { id: payment.id }, include: paymentInclude });
-  }, { timeout: 30_000 });
+  });
 }
 
 export async function updatePayment(shopId: string, id: string, input: PaymentUpdate) {
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     const old = await tx.payment.findFirst({ where: { id, shopId } });
     if (!old) throw new AppError("Payment not found", 404, "PAYMENT_NOT_FOUND");
     if (old.direction === "ADJUSTMENT") {
@@ -173,17 +173,17 @@ export async function updatePayment(shopId: string, id: string, input: PaymentUp
       },
     });
     return tx.payment.findUniqueOrThrow({ where: { id: old.id }, include: paymentInclude });
-  }, { timeout: 30_000 });
+  });
 }
 
 export async function deletePayment(shopId: string, id: string) {
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     const payment = await tx.payment.findFirst({ where: { id, shopId } });
     if (!payment) throw new AppError("Payment not found", 404, "PAYMENT_NOT_FOUND");
     await applyEffect(tx, payment, -1);
     await tx.payment.delete({ where: { id: payment.id } });
     return { id, deleted: true };
-  }, { timeout: 30_000 });
+  });
 }
 
 export async function adjustPartyCredit(
@@ -193,7 +193,7 @@ export async function adjustPartyCredit(
   partyId: string,
   input: { amount: Decimal.Value; paymentDate: Date; notes?: string; reference?: string },
 ) {
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     const amount = money(input.amount);
     const party = partyType === "CUSTOMER"
       ? await tx.customer.findFirst({ where: { id: partyId, shopId } })

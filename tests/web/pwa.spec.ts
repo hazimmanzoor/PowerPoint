@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { signIn } from './helpers';
 
 test('PWA manifest, service worker, safe cache, and forced-offline fallback', async ({ page, context }) => {
   const manifestResponse = await page.request.get('/manifest.webmanifest');
@@ -36,11 +37,7 @@ test('PWA manifest, service worker, safe cache, and forced-offline fallback', as
 });
 
 test('browser authentication restoration does not persist a session token in localStorage', async ({ page }) => {
-  await page.goto('/login');
-  await page.getByLabel('Email address').fill('owner@powerpoint.local');
-  await page.getByLabel('Password', { exact: true }).fill('Demo@123');
-  await page.getByRole('button', { name: 'Sign in to dashboard' }).click();
-  await page.waitForURL('**/dashboard');
+  await signIn(page);
 
   const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem('electric-shop-store') || '{}'));
   expect(persisted.state.token).toBeUndefined();

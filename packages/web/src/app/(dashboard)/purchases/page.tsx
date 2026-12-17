@@ -1,37 +1,201 @@
 'use client';
 
 import { useState } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Ban, Eye, MoreHorizontal, Pencil, Plus, ShoppingBag, Truck } from 'lucide-react';
-import { ConfirmDialog, PageHeader, QueryError, SearchInput, StatusBadge } from '@/components/shared';
-import { BulkActionBar, Button, Card, DropdownMenu, EmptyState, FilterPopover, Pagination, Select, Table, type TableColumn } from '@/components/ui';
-import { purchaseService } from '@/lib/services';
-import { formatCurrency, formatDate, getId, titleCase } from '@/lib/utils';
-import { useDebouncedValue } from '@/lib/hooks';
+import { useQuery } from '@tanstack/react-query';
+import { Ban, Download, Eye, MoreHorizontal, Pencil, Plus, ShoppingBag } from 'lucide-react';
+import { ConfirmRecords, RecordList, useRecordList } from '@/components/record-list';
+import { BillTotal, PageHeader, PeriodPicker, RecordLink, StatusBadge } from '@/components/shared';
+import { Button, ButtonLink, DropdownMenu, FilterPopover, Select, Stat, StatGrid, type TableColumn } from '@/components/ui';
+import { billStatus, purchaseNumber } from '@/lib/bills';
+import { paymentModeLabel } from '@/lib/constants';
+import { purchasePdf } from '@/lib/documents';
+import { useCan } from '@/lib/permissions';
+import { dashboardService, purchaseService } from '@/lib/services';
 import { useStore } from '@/lib/store';
-import { getErrorMessage } from '@/lib/errors';
+import { usePdf } from '@/lib/use-pdf';
+import { formatCurrency, getId, plural, shortDate } from '@/lib/utils';
 import type { Purchase } from '@/lib/types';
 
-export default function PurchasesPage() {
-  const router = useRouter(), queryClient = useQueryClient(), { notify } = useStore();
-  const [search, setSearch] = useState(''), [status, setStatus] = useState(''), [payment, setPayment] = useState(''), [page, setPage] = useState(1), [cancelPurchase, setCancelPurchase] = useState<Purchase | null>(null), [selectedIds, setSelectedIds] = useState<string[]>([]), [bulkCancelOpen, setBulkCancelOpen] = useState(false);
-  const debounced = useDebouncedValue(search); const params = { page, limit: 20, search: debounced || undefined, status: status || undefined, paymentType: payment || undefined };
-  const query = useQuery({ queryKey: ['purchases', params], queryFn: () => purchaseService.list(params), placeholderData: (previous) => previous });
-  const openPurchase = (purchase: Purchase) => { const id = getId(purchase); queryClient.setQueryData(['purchase', id], purchase); router.push(`/purchases/${id}`); };
-  const cancelMutation = useMutation({ mutationFn: (id: string) => purchaseService.cancel(id), onSuccess: () => { notify({ title: 'Purchase cancelled', message: 'Stock and supplier balance updates are handled by the server.', type: 'success' }); setCancelPurchase(null); queryClient.invalidateQueries({ queryKey: ['purchases'] }); queryClient.invalidateQueries({ queryKey: ['items'] }); }, onError: (error) => notify({ title: 'Could not cancel purchase', message: getErrorMessage(error), type: 'error' }) });
-  const selectedPurchases = (query.data?.items || []).filter((purchase) => selectedIds.includes(getId(purchase)) && purchase.status === 'COMPLETED');
-  const bulkCancel = useMutation({ mutationFn: () => Promise.allSettled(selectedPurchases.map((purchase) => purchaseService.cancel(getId(purchase)))), onSuccess: (results) => { const failed = results.filter((result) => result.status === 'rejected').length; const done = results.length - failed; notify({ title: failed ? 'Some purchases were not cancelled' : 'Purchases cancelled', message: failed ? `${done} cancelled, ${failed} failed. Review any linked payments or permissions.` : `${done} purchases were cancelled and their stock and balances were reversed.`, type: failed ? 'warning' : 'success' }); setSelectedIds([]); setBulkCancelOpen(false); queryClient.invalidateQueries({ queryKey: ['purchases'] }); queryClient.invalidateQueries({ queryKey: ['items'] }); queryClient.invalidateQueries({ queryKey: ['dashboard'] }); }, onError: (error) => notify({ title: 'Could not cancel selected purchases', message: getErrorMessage(error), type: 'error' }) });
-  const columns: TableColumn<Purchase>[] = [
-    { key: 'bill', header: 'Purchase bill', cell: (purchase) => <button onClick={() => openPurchase(purchase)} className="text-left"><span className="font-mono text-xs font-semibold text-light-primary dark:text-dark-primary hover:underline">{purchase.supplierInvoiceNumber || purchase.billNumber}</span><span className="mt-1 block text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{formatDate(purchase.invoiceDate)}</span></button> },
-    { key: 'supplier', header: 'Supplier', cell: (purchase) => <div><p className="max-w-48 truncate font-medium">{purchase.supplier?.name || 'Supplier'}</p><p className="mt-0.5 text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{purchase.supplier?.gstin || purchase.supplier?.phone || '—'}</p></div> },
-    { key: 'tax', header: 'Tax', cell: (purchase) => <span className="text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{titleCase(purchase.gstType)}</span> },
-    { key: 'payment', header: 'Payment', cell: (purchase) => <StatusBadge status={purchase.paymentType} /> },
-    { key: 'status', header: 'Status', cell: (purchase) => <StatusBadge status={purchase.status} /> },
-    { key: 'total', header: 'Total', headerClassName: 'text-right', className: 'text-right', cell: (purchase) => <div><p className="font-mono text-xs font-bold">{formatCurrency(purchase.grandTotal ?? purchase.totalAmount)}</p>{!!purchase.balanceAmount && <p className="mt-1 text-[10px] text-warning">Due {formatCurrency(purchase.balanceAmount)}</p>}</div> },
-    { key: 'actions', header: '', cell: (purchase) => <DropdownMenu trigger={<span className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-light-primary/10 dark:hover:bg-dark-primary/15"><MoreHorizontal className="h-4 w-4" /></span>} items={[{ label: 'View purchase', icon: <Eye className="h-4 w-4" />, onClick: () => openPurchase(purchase) }, { label: 'Edit purchase', icon: <Pencil className="h-4 w-4" />, onClick: () => router.push(`/purchases/${getId(purchase)}/edit`), hidden: purchase.status === 'CANCELLED' }, { label: 'Cancel purchase', icon: <Ban className="h-4 w-4" />, onClick: () => setCancelPurchase(purchase), danger: true, hidden: purchase.status !== 'COMPLETED' }]} /> },
-  ];
-  return <><PageHeader eyebrow="Supply chain" title="Purchases" description="Track supplier bills, incoming inventory, input GST and outstanding payables." actions={<div className="flex flex-wrap gap-2"><Link href="/suppliers"><Button variant="outline">Suppliers</Button></Link><Link href="/purchases/new"><Button leftIcon={<Plus className="h-4 w-4" />}>New purchase</Button></Link></div>} /><Card className="overflow-hidden"><div className="flex flex-col gap-3 border-b border-light-on-surface/10 dark:border-dark-on-surface/10 p-4 sm:flex-row sm:items-center"><div className="flex min-w-0 flex-1 items-center gap-2"><SearchInput value={search} onChange={(value) => { setSearch(value); setPage(1); setSelectedIds([]); }} placeholder="Bill, supplier, GSTIN, item, SKU, reference or amount…" className="min-w-0 flex-1" /><FilterPopover activeCount={Number(!!status) + Number(!!payment)}><Select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); setSelectedIds([]); }} options={[{ value: '', label: 'All statuses' }, { value: 'COMPLETED', label: 'Completed' }, { value: 'DRAFT', label: 'Draft' }, { value: 'CANCELLED', label: 'Cancelled' }]} /><Select value={payment} onChange={(event) => { setPayment(event.target.value); setPage(1); setSelectedIds([]); }} options={[{ value: '', label: 'All payment types' }, { value: 'CASH', label: 'Cash / paid' }, { value: 'CREDIT', label: 'Credit' }]} /></FilterPopover></div><span className="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant sm:ml-auto">{query.data?.total || 0} bills</span></div><BulkActionBar count={selectedIds.length} onClear={() => setSelectedIds([])}>{selectedPurchases.length > 0 && <Button size="sm" variant="danger" onClick={() => setBulkCancelOpen(true)}>Cancel {selectedPurchases.length} completed</Button>}</BulkActionBar>{query.error ? <QueryError error={query.error} onRetry={() => query.refetch()} /> : <><Table columns={columns} data={query.data?.items || []} keyExtractor={getId} loading={query.isLoading} minWidth={900} selectedKeys={selectedIds} onSelectionChange={setSelectedIds} empty={<EmptyState icon={<ShoppingBag className="h-6 w-6" />} title={debounced || status || payment ? 'No matching purchases' : 'No purchases yet'} description={debounced || status || payment ? 'Change your search or filters to see more bills.' : 'Record a supplier bill to update stock and track payables.'} action={<Link href="/purchases/new"><Button size="sm" leftIcon={<Truck className="h-4 w-4" />}>Record purchase</Button></Link>} />} /><Pagination page={page} totalPages={query.data?.totalPages || 1} total={query.data?.total || 0} onPageChange={(value) => { setPage(value); setSelectedIds([]); }} /></>}</Card><ConfirmDialog open={!!cancelPurchase} onClose={() => setCancelPurchase(null)} onConfirm={() => cancelPurchase && cancelMutation.mutate(getId(cancelPurchase))} loading={cancelMutation.isPending} title="Cancel this purchase?" description={`Bill ${cancelPurchase?.billNumber || ''} will be cancelled. Its inventory and supplier balance effects will be reversed by the backend.`} confirmLabel="Cancel purchase" /><ConfirmDialog open={bulkCancelOpen} onClose={() => setBulkCancelOpen(false)} onConfirm={() => bulkCancel.mutate()} loading={bulkCancel.isPending} title={`Cancel ${selectedPurchases.length} purchases?`} description="Every selected completed purchase will be cancelled. The backend will reverse its inventory and supplier balance effects. This cannot be undone." confirmLabel="Cancel selected purchases" /></>;
-}
+const TABS = [
+  { value: 'all', label: 'All' },
+  { value: 'completed', label: 'Completed', status: 'COMPLETED' },
+  { value: 'unpaid', label: 'Unpaid' },
+  { value: 'drafts', label: 'Drafts', status: 'DRAFT' },
+  { value: 'cancelled', label: 'Cancelled', status: 'CANCELLED' },
+];
 
+export default function PurchasesPage() {
+  const router = useRouter();
+  const can = useCan();
+  const shop = useStore((state) => state.shop);
+  const pdf = usePdf();
+  const [cancelling, setCancelling] = useState<Purchase[]>([]);
+  const list = useRecordList<Purchase, { tab: string; payment: string; from: string; to: string }>({
+    name: 'purchases',
+    load: purchaseService.list,
+    filters: { tab: 'all', payment: '', from: '', to: '' },
+    toParams: ({ tab, payment, from, to }) => ({
+      status: TABS.find((option) => option.value === tab)?.status,
+      hasBalance: tab === 'unpaid' || undefined,
+      paymentType: payment || undefined,
+      from: from || undefined,
+      to: to || undefined,
+    }),
+  });
+  const { state, filter } = list;
+  const summary = useQuery({ queryKey: ['dashboard'], queryFn: () => dashboardService.get() });
+
+  const columns: TableColumn<Purchase>[] = [
+    {
+      key: 'bill',
+      header: 'Bill',
+      cell: (purchase) => (
+        <RecordLink
+          href={`/purchases/${getId(purchase)}`}
+          detail={
+            <span className="md:hidden">
+              {purchase.supplier?.name} · {shortDate(purchase.invoiceDate)}
+            </span>
+          }
+        >
+          {purchaseNumber(purchase)}
+        </RecordLink>
+      ),
+    },
+    {
+      key: 'supplier',
+      header: 'Supplier',
+      fill: true,
+      mobile: 'hidden',
+      cell: (purchase) => (
+        <>
+          {purchase.supplier?.name || '—'}
+          {purchase.supplier?.gstin && <span className="ml-2 text-ink-3">{purchase.supplier.gstin}</span>}
+        </>
+      ),
+    },
+    { key: 'date', header: 'Date', mobile: 'hidden', cell: (purchase) => <span className="whitespace-nowrap text-ink-2">{shortDate(purchase.invoiceDate)}</span> },
+    {
+      key: 'payment',
+      header: 'Payment',
+      hideBelow: 'lg',
+      mobile: 'hidden',
+      cell: (purchase) => <span className="whitespace-nowrap text-ink-2">{purchase.paymentType === 'CREDIT' ? 'Credit' : paymentModeLabel(purchase.paymentMode)}</span>,
+    },
+    { key: 'status', header: 'Status', mobile: 'hidden', cell: (purchase) => <StatusBadge status={billStatus(purchase)} /> },
+    { key: 'total', header: 'Total', align: 'right', mobile: 'value', cell: (purchase) => <BillTotal bill={purchase} /> },
+    {
+      key: 'menu',
+      header: '',
+      cell: (purchase) => (
+        <DropdownMenu
+          label={`Actions for ${purchaseNumber(purchase)}`}
+          trigger={<MoreHorizontal className="h-4 w-4" />}
+          items={[
+            { label: 'View bill', icon: <Eye />, onClick: () => router.push(`/purchases/${getId(purchase)}`) },
+            { label: 'Download PDF', icon: <Download />, onClick: () => void pdf.download(purchasePdf(purchase, shop)) },
+            {
+              label: purchase.status === 'DRAFT' ? 'Continue this bill' : 'Edit bill',
+              icon: <Pencil />,
+              onClick: () => router.push(`/purchases/${getId(purchase)}/edit`),
+              hidden: purchase.status === 'CANCELLED' || !can.buy,
+            },
+            {
+              label: purchase.status === 'DRAFT' ? 'Discard draft' : 'Cancel bill',
+              icon: <Ban />,
+              danger: true,
+              onClick: () => setCancelling([purchase]),
+              hidden: purchase.status === 'CANCELLED' || !can.buy,
+            },
+          ]}
+        />
+      ),
+    },
+  ];
+
+  const cancellable = list.selected.filter((purchase) => purchase.status !== 'CANCELLED');
+  const one = cancelling.length === 1 ? cancelling[0] : undefined;
+  const draftsOnly = cancelling.length > 0 && cancelling.every((purchase) => purchase.status === 'DRAFT');
+
+  return (
+    <>
+      <PageHeader
+        title="Purchases"
+        actions={
+          <>
+            <ButtonLink href="/suppliers" variant="secondary">
+              Suppliers
+            </ButtonLink>
+            {can.buy && (
+              <ButtonLink href="/purchases/new" leftIcon={<Plus className="h-4 w-4" />}>
+                New purchase
+              </ButtonLink>
+            )}
+          </>
+        }
+      />
+      <StatGrid columns={3} className="mb-5 grid-cols-2 sm:mb-6">
+        <Stat label="Today" loading={summary.isLoading} value={formatCurrency(summary.data?.todayPurchases)} caption={plural(summary.data?.todayPurchasesCount || 0, 'bill')} />
+        <Stat label="To pay" loading={summary.isLoading} value={formatCurrency(summary.data?.totalPayables)} caption="Owed to suppliers" />
+        <Stat label="This month" className="hidden sm:block" loading={summary.isLoading} value={formatCurrency(summary.data?.periodPurchases)} caption="GST included" />
+      </StatGrid>
+
+      <RecordList
+        list={list}
+        caption="Purchases"
+        columns={columns}
+        onOpen={(purchase) => router.push(`/purchases/${getId(purchase)}`)}
+        tabs={{ items: TABS, value: state.tab, onChange: (tab) => filter({ tab }) }}
+        search="Bill number, supplier, GSTIN, item or amount"
+        filters={
+          <>
+            <PeriodPicker allowAll value={{ from: state.from, to: state.to }} onChange={({ from, to }) => filter({ from, to })} />
+            <FilterPopover activeCount={Number(!!state.payment)} onReset={() => filter({ payment: '' })}>
+              <Select
+                label="Payment"
+                value={state.payment}
+                onChange={(event) => filter({ payment: event.target.value })}
+                options={[
+                  { value: '', label: 'Any' },
+                  { value: 'CASH', label: 'Paid on purchase' },
+                  { value: 'CREDIT', label: 'On credit' },
+                ]}
+              />
+            </FilterPopover>
+          </>
+        }
+        selectable={can.buy}
+        rowLabel={purchaseNumber}
+        bulkActions={
+          <Button size="sm" variant="outline" disabled={!cancellable.length} onClick={() => setCancelling(cancellable)}>
+            Cancel {plural(cancellable.length, 'bill')}
+          </Button>
+        }
+        noMatch="No matching purchases"
+        empty={{
+          icon: <ShoppingBag />,
+          title: 'No purchases yet',
+          description: 'Enter a supplier bill to add its stock and keep track of what you owe.',
+          action: can.buy && <ButtonLink href="/purchases/new">New purchase</ButtonLink>,
+        }}
+      />
+
+      <ConfirmRecords
+        targets={cancelling}
+        onClose={() => setCancelling([])}
+        run={(purchase) => purchaseService.cancel(getId(purchase))}
+        onDone={() => list.setSelectedIds([])}
+        title={draftsOnly ? (one ? 'Discard this draft?' : `Discard ${cancelling.length} drafts?`) : one ? `Cancel bill ${purchaseNumber(one)}?` : `Cancel ${cancelling.length} purchases?`}
+        description={
+          draftsOnly
+            ? 'Drafts have not changed any stock or balance. Discarded drafts move to Cancelled and cannot be reopened.'
+            : 'The stock it added is taken out again and the unpaid amount comes off what you owe. Payments already made stay in your cash book. This cannot be undone.'
+        }
+        confirmLabel={draftsOnly ? 'Discard' : one ? 'Cancel bill' : 'Cancel purchases'}
+        success={(count) => (draftsOnly ? (count === 1 ? 'Draft discarded' : `${count} drafts discarded`) : count === 1 ? 'Purchase cancelled' : `${count} purchases cancelled`)}
+        failure="Some purchases were not cancelled"
+      />
+    </>
+  );
+}

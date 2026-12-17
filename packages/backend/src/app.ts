@@ -8,7 +8,7 @@ import { prisma } from "./db";
 import { errorHandler, notFound } from "./middleware/error";
 import { apiRateLimit } from "./middleware/rateLimit";
 import { authRouter } from "./routes/auth";
-import { backupRouter } from "./routes/backup";
+import { BACKUP_IMPORT_PATH, backupRouter } from "./routes/backup";
 import { expenseRouter } from "./routes/expenses";
 import { itemRouter } from "./routes/items";
 import { createPartyRouter } from "./routes/parties";
@@ -36,7 +36,10 @@ app.use(cors({
   allowedHeaders: ["Content-Type", "Authorization", "X-CSRF-Token", "X-Client-Timezone", "X-Client-Device-ID"],
 }));
 app.use(compression());
-app.use(express.json({ limit: "50mb" }));
+const parseJson = express.json({ limit: "5mb" });
+// A backup can be far larger than any other request, so that route reads its own body after it has
+// checked who is asking.
+app.use((req, res, next) => (req.path === BACKUP_IMPORT_PATH ? next() : parseJson(req, res, next)));
 app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 app.use(cookieParser());
 

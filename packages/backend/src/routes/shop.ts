@@ -7,6 +7,7 @@ import { getAuth } from "../types";
 import { AppError } from "../utils/errors";
 import { decimal, money } from "../utils/money";
 import { asyncHandler, sendSuccess } from "../utils/response";
+import { isLowStock } from "../utils/stock";
 import { shopUpdateSchema } from "../validations/shop";
 
 export const shopRouter = Router();
@@ -43,7 +44,7 @@ shopRouter.get("/stats", asyncHandler(async (req, res) => {
     prisma.item.findMany({ where: { shopId, isActive: true }, select: { id: true, stock: true, lowStockThreshold: true, purchasePrice: true, sellingPrice: true } }),
     prisma.sale.findMany({ where: { shopId }, include: { customer: { select: { id: true, name: true } } }, orderBy: { createdAt: "desc" }, take: 5 }),
   ]);
-  const lowStockItems = stockItems.filter((item) => decimal(item.stock).lte(item.lowStockThreshold));
+  const lowStockItems = stockItems.filter(isLowStock);
   const stockValue = money(stockItems.reduce((total, item) => total.plus(decimal(item.stock).times(item.purchasePrice)), new Decimal(0)));
   sendSuccess(res, {
     sales: { count: sales._count, total: sales._sum.grandTotal ?? 0, outstanding: sales._sum.balanceAmount ?? 0 },

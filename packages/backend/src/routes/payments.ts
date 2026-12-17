@@ -38,7 +38,7 @@ paymentRouter.get("/", validate({ query: paymentQuerySchema }), asyncHandler(asy
     ] })) as Prisma.PaymentWhereInput[] } : {}),
   };
   const [items, total] = await Promise.all([
-    prisma.payment.findMany({ where, include: paymentInclude, orderBy: { paymentDate: query.sortOrder }, skip: (query.page - 1) * query.limit, take: query.limit }),
+    prisma.payment.findMany({ where, include: paymentInclude, orderBy: [{ paymentDate: query.sortOrder }, { sequence: query.sortOrder }], skip: (query.page - 1) * query.limit, take: query.limit }),
     prisma.payment.count({ where }),
   ]);
   sendSuccess(res, paginated(items, total, query.page, query.limit));

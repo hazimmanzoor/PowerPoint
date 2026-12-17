@@ -2,7 +2,7 @@ export type ID = string;
 export type UserRole = 'ADMIN' | 'MANAGER' | 'STAFF' | string;
 export type GstType = 'INTRA_STATE' | 'INTER_STATE';
 export type PaymentType = 'CASH' | 'CREDIT';
-export type PaymentMode = 'CASH' | 'UPI' | 'CARD' | 'BANK_TRANSFER' | 'CHEQUE' | 'OTHER';
+export type PaymentMode = 'CASH' | 'UPI' | 'CARD' | 'BANK_TRANSFER' | 'CHEQUE' | 'ADJUSTMENT' | 'OTHER';
 export type TransactionStatus = 'DRAFT' | 'COMPLETED' | 'CANCELLED';
 export type EntityStatus = 'ACTIVE' | 'INACTIVE';
 
@@ -13,21 +13,19 @@ export interface Shop extends Entity {
   logoUrl?: string; upiQrUrl?: string; website?: string; invoicePrefix?: string; invoiceFooter?: string;
   bankName?: string; bankAccountName?: string; bankAccountNumber?: string; bankIfsc?: string; bankBranch?: string; upiId?: string;
   currency?: string; lowStockThreshold?: number; defaultGstRate?: number;
+  termsAndConditions?: string; roundOff?: boolean;
 }
 export interface User extends Entity {
   name: string; email: string; phone?: string; role: UserRole; status?: EntityStatus;
   shopId?: ID; shop?: Shop; lastLoginAt?: string;
 }
 export interface AuthData { token: string; user: User; shop: Shop }
-export interface Category extends Entity { name: string; description?: string }
-export interface Brand extends Entity { name: string; description?: string }
 
 export interface Item extends Entity {
   name: string; sku?: string; barcode?: string; description?: string; hsnCode?: string;
-  unit: string; purchasePrice: number; sellingPrice: number; mrp?: number; wholesalePrice?: number;
+  unit: string; purchasePrice: number; sellingPrice: number; mrp?: number | null; wholesalePrice?: number;
   gstRate: number; stock: number; minStock?: number; lowStockThreshold?: number;
-  status: EntityStatus; categoryId?: ID; brandId?: ID; category?: Category | string; brand?: Brand | string;
-  supplierId?: ID; location?: string;
+  status: EntityStatus; category?: string; brand?: string; location?: string;
 }
 export interface Customer extends Entity {
   name: string; phone: string; email?: string; gstin?: string; pan?: string; address?: string;
@@ -40,6 +38,16 @@ export interface Supplier extends Entity {
   address?: string; city?: string; state?: string; stateCode?: string; pincode?: string;
   openingBalance?: number; balance?: number; outstandingBalance?: number;
   status: EntityStatus; notes?: string;
+}
+export type PartyKind = 'customer' | 'supplier';
+/** A customer or supplier account. `debit` is whatever adds to the balance: money owed to the shop by a customer, or by the shop to a supplier. */
+export interface Statement {
+  openingBalance: number; closingBalance: number; totalDebit: number; totalCredit: number;
+  /** Oldest first. `id` is the bill or payment behind the line. */
+  entries: Array<{
+    id: ID; date: string; type: 'SALE' | 'PURCHASE' | 'RECEIPT' | 'PAYMENT' | 'ADJUSTMENT';
+    reference: string; description: string; debit: number; credit: number; balance: number;
+  }>;
 }
 export interface TransactionItem {
   id?: ID; _id?: ID; itemId?: ID; item?: Item; name?: string; description?: string; hsnCode?: string;
@@ -63,8 +71,7 @@ export interface CashBookEntry extends Entity {
   movementBalance: number;
 }
 export interface CashBookReport {
-  period: { startDate: string | null; endDate: string | null };
-  basis: string;
+  /** Oldest first. The running balance starts at zero on the first day. */
   entries: CashBookEntry[];
   totals: { receipts: number; payments: number; netMovement: number; count: number };
 }
@@ -95,14 +102,14 @@ export interface Paginated<T> { items: T[]; total: number; page: number; limit: 
 export interface ListParams { page?: number; limit?: number; search?: string; status?: string; [key: string]: string | number | boolean | undefined }
 
 export interface SalePayload {
-  customerId?: ID | null; customerName?: string; customerPhone?: string; invoiceDate: string; dueDate?: string; gstType: GstType; paymentType: PaymentType;
-  paymentMode?: PaymentMode; paidAmount?: number; discount?: number; notes?: string;
+  customerId?: ID | null; customerName?: string | null; customerPhone?: string | null; invoiceDate: string; dueDate?: string | null; gstType: GstType; paymentType: PaymentType;
+  paymentMode?: PaymentMode; paidAmount?: number; discount?: number; notes?: string | null;
   status?: TransactionStatus; items: Array<{ itemId?: ID; custom?: boolean; name?: string; description?: string; hsnCode?: string; unit?: string; purchasePrice?: number; quantity: number; rate: number; discount?: number; gstRate?: number }>;
 }
 export interface PurchasePayload {
-  supplierId: ID; billNumber?: string; supplierInvoiceNumber?: string; invoiceDate: string; dueDate?: string;
+  supplierId: ID; billNumber?: string | null; supplierInvoiceNumber?: string | null; invoiceDate: string; dueDate?: string | null;
   gstType: GstType; paymentType: PaymentType; paymentMode?: PaymentMode; paidAmount?: number;
-  discount?: number; notes?: string; status?: TransactionStatus;
+  discount?: number; notes?: string | null; status?: TransactionStatus;
   items: Array<{ itemId: ID; quantity: number; rate: number; discount?: number; gstRate?: number }>;
 }
 export interface PaymentPayload {
@@ -110,31 +117,29 @@ export interface PaymentPayload {
   reference?: string; notes?: string; customerId?: ID; supplierId?: ID; saleId?: ID; purchaseId?: ID;
 }
 export interface DashboardData {
-  todaySales?: number; todayPurchases?: number; todayProfit?: number; monthlyRevenue?: number;
-  monthlyProfit?: number; totalReceivables?: number; totalPayables?: number; totalCustomers?: number;
-  totalItems?: number; lowStockCount?: number; salesCount?: number; expenses?: number;
-  revenueSeries?: Array<{ label: string; revenue: number; profit?: number; expenses?: number }>;
-  recentSales?: Sale[]; recentPurchases?: Purchase[]; lowStockItems?: Item[]; topItems?: Array<{ item?: Item; name: string; quantity: number; revenue: number }>;
+  todaySales: number; todaySalesCount: number; todayPurchases: number; todayPurchasesCount: number;
+  /** Totals for the requested period. Without dates the API uses the month so far. */
+  periodSales: number; periodSalesCount: number; periodPurchases: number;
+  /** Profit leaves GST out: taxable sales, less cost of goods, less expenses. */
+  taxableSales: number; costOfGoods: number; grossProfit: number; netProfit: number; expenses: number;
+  totalReceivables: number; totalPayables: number; totalCustomers: number;
+  totalItems: number; stockValue: number; lowStockCount: number;
+  /** One entry per day that had sales. */
+  revenueSeries: Array<{ date: string; label: string; revenue: number; profit?: number }>;
+  recentSales: Sale[]; recentPurchases: Purchase[]; lowStockItems: Item[];
+  topItems: Array<{ item?: Item; name: string; quantity: number; revenue: number }>;
 }
-export interface StockReportRow { item: Item; openingStock?: number; stockIn?: number; stockOut?: number; closingStock: number; stockValue: number; retailValue?: number }
-export interface StockValuationData {
-  items: StockReportRow[];
-  totalItems: number;
-  totalStockValue: number;
-  totalRetailValue: number;
-  lowStockCount: number;
+export interface StockReportRow {
+  item: Item;
+  openingStock: number; stockIn: number; stockOut: number; closingStock: number;
+  stockValue: number; retailValue: number;
 }
 export interface TradeAnalyticsSide {
   totals: { documents: number; value: number; taxable: number; tax: number; paid: number; outstanding: number };
   parties: Array<{ name: string; documents: number; value: number; outstanding: number }>;
   items: Array<{ name: string; quantity: number; value: number }>;
 }
-export interface SalesPurchaseAnalytics {
-  period: { startDate: string | null; endDate: string | null };
-  sales: TradeAnalyticsSide;
-  purchases: TradeAnalyticsSide;
-  basis: string;
-}
+export interface SalesPurchaseAnalytics { sales: TradeAnalyticsSide; purchases: TradeAnalyticsSide }
 export interface DayBookEntry extends Entity {
   date: string;
   type: 'SALE' | 'PURCHASE' | 'RECEIPT' | 'PAYMENT' | 'EXPENSE' | 'ADJUSTMENT';
@@ -144,29 +149,27 @@ export interface DayBookEntry extends Entity {
   amount: number;
 }
 export interface DayBookReport {
-  period: { startDate: string | null; endDate: string | null };
-  basis: string;
   entries: DayBookEntry[];
-  totals: Record<string, number>;
+  totals: Record<'sales' | 'purchases' | 'receipts' | 'payments' | 'expenses' | 'adjustments', number>;
 }
 export interface StockMovementEntry extends Entity {
   date: string; direction: 'IN' | 'OUT'; source: 'PURCHASE' | 'SALE'; reference: string; party: string;
   itemId: ID; itemName: string; sku?: string | null; barcode?: string | null; unit: string; quantity: number;
 }
 export interface StockMovementReport {
-  period: { startDate: string | null; endDate: string | null }; basis: string; entries: StockMovementEntry[];
+  entries: StockMovementEntry[];
   totals: { stockIn: number; stockOut: number; netMovement: number; count: number };
 }
 export interface ProfitLossData {
   revenue: number; costOfGoodsSold: number; grossProfit: number; expenses: number; netProfit: number;
-  otherIncome?: number; expenseBreakdown?: Array<{ category: string; amount: number }>;
+  expenseBreakdown: Array<{ category: string; amount: number }>;
 }
-export interface GstReportRow {
-  gstin?: string; partyName: string; invoiceNumber: string; invoiceDate: string; invoiceValue: number;
-  taxableAmount: number; gstRate: number; cgst: number; sgst: number; igst: number; placeOfSupply?: string;
+/** One GST rate on one invoice, the way GSTR-1 lists them. */
+export interface GstReportRow extends Entity {
+  invoiceId: ID; invoiceNumber: string; invoiceDate: string; invoiceValue: number;
+  partyName: string; gstin?: string; placeOfSupply: string;
+  gstRate: number; taxable: number; cgst: number; sgst: number; igst: number;
 }
-export interface Gstr3bData {
-  outwardTaxable: number; outwardTax: number; inwardTaxable: number; inputTaxCredit: number;
-  cgst: number; sgst: number; igst: number; netTaxPayable: number;
-}
+export interface TaxTotals { taxable: number; cgst: number; sgst: number; igst: number; total: number }
+export interface Gstr3bData { sales: TaxTotals; purchases: TaxTotals; net: TaxTotals }
 export interface AppNotification { id: string; title: string; message?: string; type: 'success' | 'error' | 'warning' | 'info'; createdAt: number }

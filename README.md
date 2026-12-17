@@ -2,6 +2,14 @@
 
 A multi-tenant GST billing and inventory system for electrical shops. The workspace contains an Express/Prisma/MongoDB API, a Next.js App Router dashboard, and an Expo mobile scaffold.
 
+![Dashboard with the day's sales, what is owed, and a month of sales by day](docs/screenshots/dashboard.jpg)
+
+| New sale | Dark theme |
+| --- | --- |
+| ![New sale with four items, GST and the total](docs/screenshots/new-sale.jpg) | ![The dashboard in the dark theme](docs/screenshots/dashboard-dark.jpg) |
+
+![Dashboard, new sale and a customer on a phone](docs/screenshots/phones.jpg)
+
 ## Workspace
 
 | Package | Stack | Default address |
@@ -81,7 +89,7 @@ The smoke test uses `API_URL`, `DEMO_EMAIL`, and `DEMO_PASSWORD` when provided, 
 ALLOW_WORKFLOW_TEST=true npm run test:workflow
 ```
 
-Workflow fixtures are intentionally retained for inspection. Never run that suite against production. Browser acceptance tests use Playwright (`npx playwright install chromium` once, then `npm run test:web`). Guarded backup and isolated custom-sale suites are also available with `ALLOW_BACKUP_TEST=true npm run test:backup` and `ALLOW_CUSTOM_SALE_TEST=true npm run test:custom-sale` on disposable localhost databases. See `docs/ACCEPTANCE.md` for the full manual checklist.
+Workflow fixtures are intentionally retained for inspection. Never run that suite against production. Browser acceptance tests use Playwright (`npx playwright install chromium` once, then `npm run test:web`). More guarded suites run the same way on disposable localhost databases: `ALLOW_BACKUP_TEST=true npm run test:backup`, `ALLOW_CUSTOM_SALE_TEST=true npm run test:custom-sale`, `ALLOW_ORDER_TEST=true npm run test:orders`, `ALLOW_SESSION_TEST=true npm run test:session`, and `ALLOW_UPDATE_TEST=true npm run test:updates` (edits, role limits, and report totals). `npm run test:security` needs no database: it checks the security rules and compares the totals on screen with the API's. See `docs/ACCEPTANCE.md` for the full manual checklist.
 
 ## Demo accounts
 
@@ -103,8 +111,9 @@ Change these credentials or disable demo seeding before a production deployment.
 - Invoice and purchase bill numbers are sequential within each shop.
 - Completing a sale decrements stock. Cancelling or editing correctly reverses/reapplies stock effects.
 - A cash sale creates its receipt; a credit sale increases the customer's outstanding balance without creating a receipt.
-- Custom one-off items can be added during a sale without creating catalogue records or changing stock. Inventory and custom lines can be mixed safely.
-- Custom customer name/phone snapshots support one-off billing without creating a customer ledger account.
+- Custom items, such as labour, can be added to a bill and never change stock. Owners and managers can save them to Items at the same time. Inventory and custom lines can be mixed safely.
+- A new customer typed on a bill is matched by phone or name, or added to Customers, so the bill is on their statement.
+- An item is listed as low on stock at its low stock level or below. A level of 0 turns the warning off.
 - The Apply GST switch turns all line GST rates to zero for that sale; individual lines can also use 0% GST. The light invoice PDF labels these sales as zero-rated.
 - Purchases and supplier payments follow the equivalent supplier-balance rules.
 - Customer statements combine invoices, receipts, and adjustments into a chronological running Dr/Cr ledger.
@@ -155,8 +164,9 @@ Main API groups: `/auth`, `/shop`, `/items`, `/customers`, `/suppliers`, `/sales
 ## Security notes
 
 - Every business record is scoped by `shopId`; authorization is enforced on the API rather than only hidden in the UI.
+- Sales staff cannot open financial reports, or change credit limits and opening balances.
 - Passwords are bcrypt-hashed and mutating input is validated with Zod.
-- Helmet, origin-restricted CORS, compression, and rate limiting are enabled.
+- Helmet, origin-restricted CORS, compression, and rate limiting are enabled on the API. The web app sends its own headers, so no other site can show it in a frame.
 - Rotate demo credentials, use HTTPS, protect backup files, and restrict owner-only administration.
 - A single-node replica set is suitable only for local development. Use a highly available Atlas cluster in production.
 

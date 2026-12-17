@@ -31,7 +31,7 @@ Use the dedicated test Compose file; it has an isolated MongoDB replica set, dat
 docker compose -f docker-compose.test.yml -p powerpoint-isolated-tests up -d --build --wait
 ```
 
-Run the guarded commands in `TEST_PLAN.md` with `WEB_URL=http://localhost:3001` and `API_URL=http://localhost:4001/api`. The existing Playwright scenarios have known selector/setup/copy failures; update `TEST_REPORT.md` only with results actually observed.
+Run the guarded commands in `TEST_PLAN.md` with `WEB_URL=http://localhost:3001` and `API_URL=http://localhost:4001/api`. Update `TEST_REPORT.md` only with results actually observed.
 
 Stop the test stack without deleting its volume:
 
@@ -89,6 +89,8 @@ BACKEND_API_ORIGIN=https://<api-domain>
 
 The Next.js app proxies `/api/*` to `BACKEND_API_ORIGIN`, keeping browser API calls and the HttpOnly session cookie on the frontend's own origin. Set both at build/deployment time and redeploy after changing them. Configure HTTPS for web and API before testing Secure cookies. Local development can continue using `NEXT_PUBLIC_API_URL=http://localhost:4000/api`.
 
+Every page is sent with the security headers in `packages/web/next.config.js`. They stop other sites from showing the app in a frame, and allow the camera (barcodes) and location (signed-in devices) to this app only.
+
 ### Native app environment
 
 ```text
@@ -134,8 +136,8 @@ Before relying on CI as a release gate, add an isolated test-database job for th
 
 ## 8. Backup and recovery
 
-- App JSON export: `GET /api/backup/export`, restricted to owner/manager. It contains sensitive financial/personal data and currently excludes sessions and order collections.
-- App JSON import: owner only, requires `confirm: true`, and replaces the current shop's transactional data. Never use it as a routine deployment step.
+- App JSON export: `GET /api/backup/export`, restricted to owner/manager. It contains sensitive financial/personal data, includes sales and purchase orders, and excludes sessions and passwords.
+- App JSON import: owner only, requires `confirm: true`, and replaces the current shop's transactional data. The web app shows what the file holds first, and downloads a copy of the current shop before replacing it. Never use it as a routine deployment step.
 - Provider-native snapshots are required for complete database recovery, including sessions and all future models.
 - Test restore into an isolated target before relying on any backup.
 - Keep source backups and MongoDB backups separate; one does not replace the other.
@@ -149,9 +151,6 @@ Before relying on CI as a release gate, add an isolated test-database job for th
 
 ## 10. Current release blockers
 
-- Existing smoke/workflow/custom/backup scripts fail at outdated bearer-token setup.
-- Existing Playwright scenarios need selector, session-expiry, GST setup, supplier selection, and PDF assertion repairs.
-- Daybook/stock-movement party labels, stock-period report fields, and dashboard series defects await approval before modification.
 - Cloud provider, production migration approval, external credentials, and physical PWA/device tests remain pending.
 
 ## 11. Password recovery email

@@ -1,38 +1,170 @@
 'use client';
 
 import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownLeft, ArrowUpRight, Download, Edit3, Eye, MessageCircle, MoreHorizontal, Plus, Printer, Trash2, WalletCards } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { ConfirmDialog, PageHeader, QueryError, SearchInput, StatusBadge } from '@/components/shared';
+import { Download, Eye, MessageCircle, MoreHorizontal, Pencil, Plus, Printer, Trash2, WalletCards } from 'lucide-react';
 import { PaymentFormModal } from '@/components/payment-form';
-import { BulkActionBar, Button, Card, DropdownMenu, EmptyState, FilterPopover, Pagination, Select, Table, type TableColumn } from '@/components/ui';
+import { DeletePayments } from '@/components/delete-payments';
+import { RecordList, useRecordList } from '@/components/record-list';
+import { PageHeader, PeriodPicker, RecordLink } from '@/components/shared';
+import { Button, DropdownMenu, FilterPopover, Select, type TableColumn } from '@/components/ui';
+import { isAdjustment, paymentKind } from '@/lib/bills';
+import { PAYMENT_MODES, paymentModeLabel } from '@/lib/constants';
+import { receiptMessage, receiptPdf } from '@/lib/documents';
+import { useCan } from '@/lib/permissions';
 import { paymentService } from '@/lib/services';
-import { formatCurrency, formatDate, getId } from '@/lib/utils';
-import { useDebouncedValue } from '@/lib/hooks';
-import { getErrorMessage } from '@/lib/errors';
 import { useStore } from '@/lib/store';
+import { usePdf } from '@/lib/use-pdf';
+import { formatCurrency, getId, paymentNumber, plural, shortDate } from '@/lib/utils';
 import type { Payment } from '@/lib/types';
-import { downloadPaymentReceiptPdf, printPaymentReceiptPdf, sharePaymentReceiptViaWhatsApp } from '@/lib/pdf';
+
+const TABS = [
+  { value: 'all', label: 'All' },
+  { value: 'received', label: 'Received', type: 'RECEIVED' },
+  { value: 'paid', label: 'Paid', type: 'PAID' },
+];
 
 export default function PaymentsPage() {
-  const router = useRouter(), queryClient = useQueryClient(), notify = useStore((state) => state.notify), shop = useStore((state) => state.shop); const [search, setSearch] = useState(''), [type, setType] = useState(''), [mode, setMode] = useState(''), [page, setPage] = useState(1), [formOpen, setFormOpen] = useState(false), [selected, setSelected] = useState<Payment | null>(null), [deleting, setDeleting] = useState<Payment | null>(null), [selectedIds, setSelectedIds] = useState<string[]>([]), [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
-  const debounced = useDebouncedValue(search), params = { page, limit: 20, search: debounced || undefined, type: type || undefined, paymentMode: mode || undefined };
-  const query = useQuery({ queryKey: ['payments', params], queryFn: () => paymentService.list(params), placeholderData: (previous) => previous });
-  const openReceipt = (payment: Payment) => { const id = getId(payment); queryClient.setQueryData(['payment', id], payment); router.push(`/payments/${id}`); };
-  const remove = useMutation({ mutationFn: (id: string) => paymentService.remove(id), onSuccess: () => { notify({ title: 'Payment deleted', message: 'Linked balances have been refreshed.', type: 'success' }); setDeleting(null); queryClient.invalidateQueries({ queryKey: ['payments'] }); queryClient.invalidateQueries({ queryKey: ['sales'] }); queryClient.invalidateQueries({ queryKey: ['purchases'] }); }, onError: (error) => notify({ title: 'Could not delete payment', message: getErrorMessage(error), type: 'error' }) });
-  const selectedPayments = (query.data?.items || []).filter((payment) => selectedIds.includes(getId(payment)));
-  const bulkDelete = useMutation({ mutationFn: () => Promise.allSettled(selectedPayments.map((payment) => paymentService.remove(getId(payment)))), onSuccess: (results) => { const failed = results.filter((result) => result.status === 'rejected').length; const done = results.length - failed; notify({ title: failed ? 'Some payments were not deleted' : 'Payments deleted', message: failed ? `${done} deleted, ${failed} failed.` : `${done} payment entries were removed and linked balances recalculated.`, type: failed ? 'warning' : 'success' }); setSelectedIds([]); setBulkDeleteOpen(false); queryClient.invalidateQueries({ queryKey: ['payments'] }); queryClient.invalidateQueries({ queryKey: ['sales'] }); queryClient.invalidateQueries({ queryKey: ['purchases'] }); queryClient.invalidateQueries({ queryKey: ['dashboard'] }); }, onError: (error) => notify({ title: 'Could not delete selected payments', message: getErrorMessage(error), type: 'error' }) });
-  const exportReceipt = async (payment: Payment, print = false) => { try { if (print) await printPaymentReceiptPdf(payment, shop); else await downloadPaymentReceiptPdf(payment, shop); } catch (error) { notify({ title: 'Could not prepare payment receipt', message: getErrorMessage(error), type: 'error' }); } };
-  const shareReceipt = async (payment: Payment) => { try { const result = await sharePaymentReceiptViaWhatsApp(payment, shop); if (result === 'shared') notify({ title: 'Share sheet closed', message: 'Check WhatsApp to confirm whether the receipt was sent.', type: 'info' }); else if (result === 'downloaded') notify({ title: 'Receipt PDF downloaded', message: 'WhatsApp opened. Attach the downloaded PDF before sending.', type: 'info' }); } catch (error) { notify({ title: 'Could not share receipt', message: getErrorMessage(error), type: 'error' }); } };
-  const columns: TableColumn<Payment>[] = [
-    { key: 'payment', header: 'Payment', cell: (payment) => <div className="flex items-center gap-3"><div className={`rounded-xl p-2.5 ${payment.type === 'RECEIVED' ? 'bg-emerald-500/10 text-emerald-500' : 'bg-blue-500/10 text-blue-500'}`}>{payment.type === 'RECEIVED' ? <ArrowDownLeft className="h-4 w-4" /> : <ArrowUpRight className="h-4 w-4" />}</div><div><button type="button" onClick={() => openReceipt(payment)} className="font-mono text-left text-xs font-semibold text-light-primary dark:text-dark-primary hover:underline">{payment.paymentNumber || `PAY-${getId(payment).slice(-8).toUpperCase()}`}</button><p className="mt-1 text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{formatDate(payment.paymentDate)}</p></div></div> },
-    { key: 'party', header: 'Customer / supplier', cell: (payment) => <div><p className="font-medium">{payment.customer?.name || payment.supplier?.name || 'Unallocated payment'}</p><p className="mt-1 text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{payment.type === 'RECEIVED' ? 'Customer receipt' : 'Supplier payment'}</p></div> },
-    { key: 'document', header: 'Against', cell: (payment) => <span className="font-mono text-[10px] text-light-primary dark:text-dark-primary">{payment.sale?.invoiceNumber || payment.purchase?.billNumber || payment.reference || 'General ledger'}</span> },
-    { key: 'mode', header: 'Mode', cell: (payment) => <div><StatusBadge status={payment.paymentMode} /><p className="mt-1 max-w-36 truncate text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{payment.reference || 'No reference'}</p></div> },
-    { key: 'amount', header: 'Amount', headerClassName: 'text-right', className: 'text-right', cell: (payment) => <p className={`font-mono text-sm font-bold ${payment.type === 'RECEIVED' ? 'text-success' : 'text-blue-500'}`}>{payment.type === 'RECEIVED' ? '+' : '−'} {formatCurrency(payment.amount)}</p> },
-    { key: 'actions', header: '', cell: (payment) => <DropdownMenu trigger={<span className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-light-primary/10 dark:hover:bg-dark-primary/15"><MoreHorizontal className="h-4 w-4" /></span>} items={[{ label: 'View receipt', icon: <Eye className="h-4 w-4" />, onClick: () => openReceipt(payment) }, { label: 'Download receipt PDF', icon: <Download className="h-4 w-4" />, onClick: () => void exportReceipt(payment) }, { label: 'Share receipt on WhatsApp', icon: <MessageCircle className="h-4 w-4" />, onClick: () => void shareReceipt(payment) }, { label: 'Print receipt', icon: <Printer className="h-4 w-4" />, onClick: () => void exportReceipt(payment, true) }, { label: 'Edit payment', icon: <Edit3 className="h-4 w-4" />, onClick: () => { setSelected(payment); setFormOpen(true); } }, { label: 'Delete payment', icon: <Trash2 className="h-4 w-4" />, onClick: () => setDeleting(payment), danger: true }]} /> },
-  ];
-  return <><PageHeader eyebrow="Cash flow" title="Payments & receipts" description="Track money received from customers and paid to suppliers with complete references." actions={<Button onClick={() => { setSelected(null); setFormOpen(true); }} leftIcon={<Plus className="h-4 w-4" />}>Record payment</Button>} /><Card className="overflow-hidden"><div className="flex flex-col gap-3 border-b border-light-on-surface/10 dark:border-dark-on-surface/10 p-4 lg:flex-row lg:items-center"><div className="flex min-w-0 flex-1 items-center gap-2"><SearchInput value={search} onChange={(value) => { setSearch(value); setPage(1); setSelectedIds([]); }} placeholder="Payment no., party, invoice, reference, notes or amount…" className="min-w-0 flex-1" /><FilterPopover activeCount={Number(!!type) + Number(!!mode)}><Select value={type} onChange={(event) => { setType(event.target.value); setPage(1); setSelectedIds([]); }} options={[{ value: '', label: 'Receipts & payments' }, { value: 'RECEIVED', label: 'Customer receipts' }, { value: 'PAID', label: 'Supplier payments' }]} /><Select value={mode} onChange={(event) => { setMode(event.target.value); setPage(1); setSelectedIds([]); }} options={[{ value: '', label: 'All payment modes' }, ...['CASH', 'UPI', 'CARD', 'BANK_TRANSFER', 'CHEQUE', 'OTHER'].map((value) => ({ value, label: value.replace('_', ' ') }))]} /></FilterPopover></div><span className="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant lg:ml-auto">{query.data?.total || 0} entries</span></div><BulkActionBar count={selectedIds.length} onClear={() => setSelectedIds([])}><Button size="sm" variant="danger" loading={bulkDelete.isPending} onClick={() => setBulkDeleteOpen(true)} leftIcon={<Trash2 className="h-4 w-4" />}>Delete selected</Button></BulkActionBar>{query.error ? <QueryError error={query.error} onRetry={() => query.refetch()} /> : <><Table columns={columns} data={query.data?.items || []} keyExtractor={getId} loading={query.isLoading} minWidth={900} selectedKeys={selectedIds} onSelectionChange={setSelectedIds} empty={<EmptyState icon={<WalletCards className="h-6 w-6" />} title={debounced || type || mode ? 'No matching payments' : 'No payments recorded'} description={debounced || type || mode ? 'Try another search or clear the filters.' : 'Record customer receipts and supplier payments to keep balances accurate.'} action={<Button size="sm" onClick={() => { setSelected(null); setFormOpen(true); }}>Record payment</Button>} />} /><Pagination page={page} totalPages={query.data?.totalPages || 1} total={query.data?.total || 0} onPageChange={(value) => { setPage(value); setSelectedIds([]); }} /></>}</Card><PaymentFormModal open={formOpen} onClose={() => setFormOpen(false)} payment={selected} /><ConfirmDialog open={!!deleting} onClose={() => setDeleting(null)} onConfirm={() => deleting && remove.mutate(getId(deleting))} loading={remove.isPending} title="Delete payment entry?" description={`This ${deleting?.type === 'RECEIVED' ? 'receipt' : 'payment'} of ${formatCurrency(deleting?.amount)} will be removed and the linked balance recalculated.`} confirmLabel="Delete payment" /><ConfirmDialog open={bulkDeleteOpen} onClose={() => setBulkDeleteOpen(false)} onConfirm={() => bulkDelete.mutate()} loading={bulkDelete.isPending} title={`Delete ${selectedPayments.length} payment entries?`} description="This permanently removes the selected entries and recalculates their linked balances." confirmLabel="Delete selected payments" /></>;
-}
+  const router = useRouter();
+  const can = useCan();
+  const shop = useStore((state) => state.shop);
+  const pdf = usePdf();
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<Payment | null>(null);
+  const [deleting, setDeleting] = useState<Payment[]>([]);
+  const openForm = (payment: Payment | null = null) => {
+    setEditing(payment);
+    setFormOpen(true);
+  };
+  const list = useRecordList<Payment, { tab: string; mode: string; from: string; to: string }>({
+    name: 'payments',
+    load: paymentService.list,
+    filters: { tab: 'all', mode: '', from: '', to: '' },
+    toParams: ({ tab, mode, from, to }) => ({
+      type: TABS.find((option) => option.value === tab)?.type,
+      paymentMode: mode || undefined,
+      from: from || undefined,
+      to: to || undefined,
+    }),
+  });
+  const { state, filter } = list;
+  const partyName = (payment: Payment) => payment.customer?.name || payment.supplier?.name || 'Walk-in customer';
+  const billNumber = (payment: Payment) => payment.sale?.invoiceNumber || payment.purchase?.billNumber;
 
+  const columns: TableColumn<Payment>[] = [
+    {
+      key: 'payment',
+      header: 'Payment',
+      cell: (payment) => (
+        <RecordLink
+          href={`/payments/${getId(payment)}`}
+          detail={
+            <span className="md:hidden">
+              {partyName(payment)} · {shortDate(payment.paymentDate)}
+            </span>
+          }
+        >
+          {paymentNumber(payment)}
+        </RecordLink>
+      ),
+    },
+    { key: 'party', header: 'Customer or supplier', fill: true, mobile: 'hidden', cell: partyName },
+    {
+      key: 'bill',
+      header: 'For',
+      hideBelow: 'lg',
+      mobile: 'hidden',
+      cell: (payment) => <span className="whitespace-nowrap text-ink-2">{billNumber(payment) || 'On account'}</span>,
+    },
+    { key: 'date', header: 'Date', mobile: 'hidden', cell: (payment) => <span className="whitespace-nowrap text-ink-2">{shortDate(payment.paymentDate)}</span> },
+    {
+      key: 'mode',
+      header: 'Mode',
+      mobile: 'hidden',
+      cell: (payment) => (
+        <span className="whitespace-nowrap text-ink-2">
+          {paymentModeLabel(payment.paymentMode)}
+          {payment.reference && <span className="hidden text-ink-3 2xl:inline"> · {payment.reference}</span>}
+        </span>
+      ),
+    },
+    {
+      key: 'amount',
+      header: 'Amount',
+      align: 'right',
+      mobile: 'value',
+      cell: (payment) => (
+        <>
+          <span className="font-medium">{formatCurrency(payment.amount)}</span>
+          <span className="block text-xs text-ink-3">{paymentKind(payment)}</span>
+        </>
+      ),
+    },
+    {
+      key: 'menu',
+      header: '',
+      cell: (payment) => (
+        <DropdownMenu
+          label={`Actions for ${paymentNumber(payment)}`}
+          trigger={<MoreHorizontal className="h-4 w-4" />}
+          items={[
+            { label: 'View receipt', icon: <Eye />, onClick: () => router.push(`/payments/${getId(payment)}`) },
+            { label: 'Download PDF', icon: <Download />, onClick: () => void pdf.download(receiptPdf(payment, shop)) },
+            { label: 'Print', icon: <Printer />, onClick: () => void pdf.print(receiptPdf(payment, shop)) },
+            { label: 'Send on WhatsApp', icon: <MessageCircle />, onClick: () => void pdf.whatsapp(receiptPdf(payment, shop), receiptMessage(payment, shop)) },
+            { label: 'Edit', icon: <Pencil />, onClick: () => openForm(payment), hidden: !can.finance || isAdjustment(payment) },
+            { label: 'Delete', icon: <Trash2 />, danger: true, onClick: () => setDeleting([payment]), hidden: !can.finance },
+          ]}
+        />
+      ),
+    },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title="Payments"
+        description="Money received from customers and paid to suppliers."
+        actions={
+          can.finance && (
+            <Button onClick={() => openForm()} leftIcon={<Plus className="h-4 w-4" />}>
+              Record payment
+            </Button>
+          )
+        }
+      />
+      <RecordList
+        list={list}
+        caption="Payments"
+        columns={columns}
+        onOpen={(payment) => router.push(`/payments/${getId(payment)}`)}
+        tabs={{ items: TABS, value: state.tab, onChange: (tab) => filter({ tab }) }}
+        search="Number, name, bill, reference or amount"
+        filters={
+          <>
+            <PeriodPicker allowAll value={{ from: state.from, to: state.to }} onChange={({ from, to }) => filter({ from, to })} />
+            <FilterPopover activeCount={Number(!!state.mode)} onReset={() => filter({ mode: '' })}>
+              <Select label="Payment mode" value={state.mode} onChange={(event) => filter({ mode: event.target.value })} options={[{ value: '', label: 'Any' }, ...PAYMENT_MODES]} />
+            </FilterPopover>
+          </>
+        }
+        selectable={can.finance}
+        rowLabel={paymentNumber}
+        bulkActions={
+          <Button size="sm" variant="outline" onClick={() => setDeleting(list.selected)} leftIcon={<Trash2 className="h-3.5 w-3.5" />}>
+            Delete {plural(list.selected.length, 'payment')}
+          </Button>
+        }
+        noMatch="No matching payments"
+        empty={{
+          icon: <WalletCards />,
+          title: 'No payments yet',
+          description: 'Counter sales add theirs by themselves. Record the rest here when a customer pays or you pay a supplier.',
+          action: can.finance && <Button onClick={() => openForm()}>Record payment</Button>,
+        }}
+      />
+      <PaymentFormModal open={formOpen} onClose={() => setFormOpen(false)} payment={editing} />
+      <DeletePayments targets={deleting} onClose={() => setDeleting([])} onDone={() => list.setSelectedIds([])} />
+    </>
+  );
+}

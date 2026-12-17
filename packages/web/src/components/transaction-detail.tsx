@@ -1,81 +1,389 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Ban, Building2, CalendarDays, CreditCard, Download, Edit3, FileText, Mail, MapPin, MessageCircle, Phone, Plus, Printer, ReceiptText, UserRound, WalletCards } from 'lucide-react';
-import { ConfirmDialog, PageHeader, QueryError, StatusBadge } from '@/components/shared';
-import { Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Skeleton, Table, type TableColumn } from '@/components/ui';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Ban, Download, Mail, MessageCircle, MoreHorizontal, Pencil, Plus, Printer, Share2 } from 'lucide-react';
+import { DocumentSheet, SheetField, SumRow } from './document-sheet';
 import { PaymentFormModal } from './payment-form';
+import { ConfirmRecords } from './record-list';
+import { PageHeader, QueryError, StatusBadge } from './shared';
+import { Alert, Button, buttonClass, ButtonLink, Card, CardHeader, CardTitle, DropdownMenu, Skeleton } from './ui';
+import { billStatus, customerName, purchaseNumber } from '@/lib/bills';
+import { paymentModeLabel } from '@/lib/constants';
+import { purchasePdf, saleMessage, salePdf } from '@/lib/documents';
+import { useCan } from '@/lib/permissions';
 import { purchaseService, saleService } from '@/lib/services';
-import { createInvoicePdf, downloadInvoicePdf, downloadPdfDocument, downloadPurchasePdf, emailDraftUrl, printInvoicePdf, sharePdfViaWhatsApp } from '@/lib/pdf';
-import { amountInWords, formatCurrency, formatDate, formatDateTime, formatNumber, getId, titleCase, transactionTotals } from '@/lib/utils';
 import { useStore } from '@/lib/store';
-import { BrandEmblem } from './brand-emblem';
-import { getErrorMessage } from '@/lib/errors';
-import type { Payment, Purchase, Sale } from '@/lib/types';
+import { usePdf } from '@/lib/use-pdf';
+import { amountInWords, asNumber, cn, formatCurrency, formatDate, formatDateTime, formatNumber, getId, transactionTotals, type BillTotals } from '@/lib/utils';
+import type { Paginated, Payment, Purchase, Sale } from '@/lib/types';
+
+type Bill = Sale | Purchase;
+
+/** Money that went back the other way, such as a receipt reversed when the bill was edited. */
+const isReversal = (payment: Payment, isSale: boolean) => payment.type === (isSale ? 'PAID' : 'RECEIVED');
+
+function Lines({ totals }: { totals: BillTotals }) {
+  const off = (line: BillTotals['lines'][number]) => line.discount + line.allocatedDiscount;
+  const discounted = totals.lines.some((line) => off(line) > 0);
+  return (
+    <>
+      <div className="hidden overflow-x-auto sm:block print:block print:overflow-visible">
+        <table className="w-full text-left text-13">
+          <thead>
+            <tr className="border-y border-line text-2xs uppercase tracking-caps text-ink-3 [&>th]:py-2.5 [&>th]:font-medium">
+              <th className="pl-8 pr-3">Item</th>
+              <th className="px-3 text-right">Qty</th>
+              <th className="px-3 text-right">Rate</th>
+              {discounted && <th className="px-3 text-right">Discount</th>}
+              <th className="px-3 text-right">GST</th>
+              <th className="pl-3 pr-8 text-right">Amount</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line tabular-nums">
+            {totals.lines.map((line, index) => (
+              <tr key={`${line.itemId}-${index}`} className="align-top [&>td]:py-3">
+                <td className="min-w-44 pl-8 pr-3 [overflow-wrap:anywhere]">
+                  <p className="text-sm font-medium">{line.name}</p>
+                  {line.description && line.description !== line.name && <p className="mt-0.5 text-ink-3">{line.description}</p>}
+                  {line.hsnCode && <p className="mt-0.5 text-ink-3">HSN {line.hsnCode}</p>}
+                </td>
+                <td className="whitespace-nowrap px-3 text-right">
+                  {formatNumber(line.quantity)} <span className="text-ink-3">{line.unit}</span>
+                </td>
+                <td className="whitespace-nowrap px-3 text-right">{formatCurrency(line.rate)}</td>
+                {discounted && <td className="whitespace-nowrap px-3 text-right text-ink-2">{off(line) > 0 ? formatCurrency(off(line)) : '—'}</td>}
+                <td className="whitespace-nowrap px-3 text-right text-ink-2">
+                  {formatCurrency(line.tax)}
+                  <span className="block text-xs text-ink-3">{line.gstRate}%</span>
+                </td>
+                <td className="whitespace-nowrap pl-3 pr-8 text-right text-sm font-medium">{formatCurrency(line.amount)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <ul className="divide-y divide-line border-y border-line sm:hidden print:hidden">
+        {totals.lines.map((line, index) => (
+          <li key={`${line.itemId}-${index}`} className="flex justify-between gap-4 px-5 py-3.5">
+            <div className="min-w-0">
+              <p className="text-sm font-medium">{line.name}</p>
+              <p className="mt-0.5 text-13 text-ink-3">
+                {formatNumber(line.quantity)} {line.unit} × {formatCurrency(line.rate)} · GST {line.gstRate}%
+              </p>
+              {off(line) > 0 && <p className="text-13 text-ink-3">{formatCurrency(off(line))} off</p>}
+            </div>
+            <p className="shrink-0 text-sm font-medium tabular-nums">{formatCurrency(line.amount)}</p>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+const InfoRow = ({ label, value }: { label: string; value: string }) => (
+  <div className="flex justify-between gap-4">
+    <dt className="shrink-0 text-ink-3">{label}</dt>
+    <dd className="min-w-0 text-right">{value}</dd>
+  </div>
+);
+
+function BillSheet({ bill, isSale }: { bill: Bill; isSale: boolean }) {
+  const shop = useStore((state) => state.shop);
+  const totals = transactionTotals(bill);
+  const sale = bill as Sale;
+  const purchase = bill as Purchase;
+  const party = isSale ? sale.customer : purchase.supplier;
+  const partyName = isSale ? customerName(sale) : purchase.supplier?.name || 'Supplier';
+  const phone = party?.phone || (isSale ? sale.customerPhone : '');
+  const address = [party?.address, party?.city, [party?.state, party?.pincode].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  const gstTreatment = totals.totalGst === 0 ? 'No GST / zero rated' : bill.gstType === 'INTER_STATE' ? 'IGST' : 'CGST + SGST';
+  const minus = (value: number) => (value ? `−${formatCurrency(value)}` : formatCurrency(0));
+
+  return (
+    <DocumentSheet
+      title={isSale ? 'Tax invoice' : 'Purchase bill'}
+      number={isSale ? sale.invoiceNumber : purchase.billNumber}
+      stamp={bill.status === 'CANCELLED' ? 'Cancelled' : bill.status === 'DRAFT' ? 'Draft' : undefined}
+    >
+      <div className="grid gap-6 border-t border-line p-5 sm:grid-cols-2 sm:gap-10 sm:px-8 sm:py-6">
+        <div className="min-w-0">
+          <p className="text-2xs font-medium uppercase tracking-caps text-ink-3">{isSale ? 'Billed to' : 'Bought from'}</p>
+          <p className="mt-1.5 text-15 font-semibold">{partyName}</p>
+          <div className="mt-1 text-13 leading-5 text-ink-2">
+            {address && <p>{address}</p>}
+            {phone && <p>{phone}</p>}
+            {party?.gstin && <p>GSTIN {party.gstin}</p>}
+          </div>
+        </div>
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-4">
+          <SheetField label={isSale ? 'Invoice date' : 'Bill date'}>{formatDate(bill.invoiceDate)}</SheetField>
+          <SheetField label="Due date">{bill.dueDate ? formatDate(bill.dueDate) : '—'}</SheetField>
+          <SheetField label="Payment">{bill.paymentType === 'CREDIT' ? 'On credit' : paymentModeLabel(bill.paymentMode)}</SheetField>
+          <SheetField label="GST">{gstTreatment}</SheetField>
+          {!isSale && purchase.supplierInvoiceNumber && <SheetField label="Supplier bill no.">{purchase.supplierInvoiceNumber}</SheetField>}
+        </dl>
+      </div>
+      <Lines totals={totals} />
+      <div className="flex flex-col-reverse justify-between gap-8 p-5 sm:flex-row sm:gap-12 sm:p-8">
+        <div className="min-w-0 max-w-sm space-y-5 text-13 leading-5 text-ink-2">
+          <div>
+            <p className="text-2xs font-medium uppercase tracking-caps text-ink-3">Amount in words</p>
+            <p className="mt-1 text-ink">{amountInWords(totals.grandTotal)}</p>
+          </div>
+          {bill.notes && (
+            <div>
+              <p className="text-2xs font-medium uppercase tracking-caps text-ink-3">Notes</p>
+              <p className="mt-1 whitespace-pre-wrap">{bill.notes}</p>
+            </div>
+          )}
+          {isSale && <p>{shop?.invoiceFooter || 'Thank you for your business.'}</p>}
+        </div>
+        <dl className="w-full shrink-0 space-y-2 sm:w-72">
+          <SumRow label="Subtotal" value={formatCurrency(totals.subTotal)} />
+          {totals.totalDiscount > 0 && <SumRow label="Discount" value={minus(totals.totalDiscount)} />}
+          <SumRow label="Taxable value" value={formatCurrency(totals.taxableAmount)} />
+          {bill.gstType === 'INTER_STATE' ? (
+            <SumRow label="IGST" value={formatCurrency(totals.igst)} />
+          ) : (
+            <>
+              <SumRow label="CGST" value={formatCurrency(totals.cgst)} />
+              <SumRow label="SGST" value={formatCurrency(totals.sgst)} />
+            </>
+          )}
+          {totals.roundOff !== 0 && <SumRow label="Round off" value={totals.roundOff < 0 ? minus(-totals.roundOff) : formatCurrency(totals.roundOff)} />}
+          <SumRow strong label="Total" value={formatCurrency(totals.grandTotal)} />
+        </dl>
+      </div>
+    </DocumentSheet>
+  );
+}
+
+function PaymentPanel({ bill, isSale, loading, onRecord }: { bill: Bill; isSale: boolean; loading: boolean; onRecord?: () => void }) {
+  const total = asNumber(bill.grandTotal ?? bill.totalAmount);
+  const paid = asNumber(bill.paidAmount);
+  const balance = asNumber(bill.balanceAmount, Math.max(0, total - paid));
+  const payments = bill.payments || [];
+  const settled = bill.status === 'COMPLETED' && balance <= 0;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Payment status</CardTitle>
+        <StatusBadge status={billStatus(bill)} />
+      </CardHeader>
+      <div className="p-4 sm:p-5">
+        {bill.status === 'COMPLETED' ? (
+          <>
+            <p className="text-13 text-ink-2">{settled ? 'Paid in full' : isSale ? 'Still to collect' : 'Still to pay'}</p>
+            <p className="mt-1 text-2xl font-semibold tracking-[-0.02em]">{formatCurrency(settled ? paid : balance)}</p>
+            {!settled && (
+              <p className="mt-1 text-13 text-ink-3">
+                {formatCurrency(paid)} of {formatCurrency(total)} {isSale ? 'received' : 'paid'}
+                {bill.dueDate && ` · due ${formatDate(bill.dueDate, { day: 'numeric', month: 'short' })}`}
+              </p>
+            )}
+            {onRecord && !settled && (
+              <Button className="mt-4 w-full" onClick={onRecord} leftIcon={<Plus className="h-4 w-4" />}>
+                {isSale ? 'Record receipt' : 'Record payment'}
+              </Button>
+            )}
+          </>
+        ) : (
+          <p className="text-sm text-ink-2">
+            {bill.status === 'DRAFT' ? 'This is a draft. It has not changed any stock or balance, and payments can be recorded once it is completed.' : 'This bill was cancelled, so nothing is owed on it.'}
+          </p>
+        )}
+      </div>
+      {loading ? (
+        <div className="border-t border-line p-5">
+          <Skeleton className="h-9 w-full" />
+        </div>
+      ) : (
+        payments.length > 0 && (
+          <ul aria-label="Payment history" className="divide-y divide-line border-t border-line">
+            {payments.map((payment) => {
+              const reversed = isReversal(payment, isSale);
+              const summary = (
+                <>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium">{reversed ? 'Reversed' : paymentModeLabel(payment.paymentMode)}</span>
+                    <span className="block truncate text-13 text-ink-3">
+                      {formatDate(payment.paymentDate)}
+                      {payment.reference && ` · ${payment.reference}`}
+                    </span>
+                  </span>
+                  <span className={cn('shrink-0 text-sm font-medium tabular-nums', reversed && 'text-danger')}>
+                    {reversed ? '−' : ''}
+                    {formatCurrency(Math.abs(payment.amount))}
+                  </span>
+                </>
+              );
+              return (
+                <li key={getId(payment)}>
+                  <Link href={`/payments/${getId(payment)}`} className="flex items-start justify-between gap-4 px-4 py-3 transition-colors hover:bg-hover sm:px-5">
+                    {summary}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        )
+      )}
+    </Card>
+  );
+}
 
 export function TransactionDetail({ mode, id }: { mode: 'sale' | 'purchase'; id: string }) {
-  const isSale = mode === 'sale', router = useRouter(), queryClient = useQueryClient(); const { shop, notify, user } = useStore();
-  const [cancelOpen, setCancelOpen] = useState(false), [paymentOpen, setPaymentOpen] = useState(false), [pdfBusy, setPdfBusy] = useState(false);
-  const query = useQuery<Sale | Purchase>({ queryKey: [mode, id], queryFn: () => isSale ? saleService.get(id) : purchaseService.get(id) });
-  const cancelMutation = useMutation<Sale | Purchase, Error>({ mutationFn: () => isSale ? saleService.cancel(id) : purchaseService.cancel(id), onSuccess: () => { notify({ title: `${isSale ? 'Invoice' : 'Purchase'} cancelled`, type: 'success' }); setCancelOpen(false); queryClient.invalidateQueries({ queryKey: [mode] }); queryClient.invalidateQueries({ queryKey: [mode === 'sale' ? 'sales' : 'purchases'] }); }, onError: (error) => notify({ title: 'Cancellation failed', message: getErrorMessage(error), type: 'error' }) });
-  if (query.isLoading) return <div className="space-y-5"><Skeleton className="h-20 w-full" /><Skeleton className="h-[600px] w-full" /></div>;
-  if (query.error || !query.data) return <Card><QueryError error={query.error} onRetry={() => query.refetch()} /></Card>;
-  const record = query.data as Sale | Purchase, sale = record as Sale, purchase = record as Purchase;
-  const party = isSale ? sale.customer : purchase.supplier; const total = record.grandTotal ?? record.totalAmount;
-  const paid = record.paidAmount || 0, balance = record.balanceAmount ?? Math.max(0, total - paid); const totals = transactionTotals(record);
-  const payments = record.payments || [];
-  const download = async (print = false) => {
-    setPdfBusy(true);
-    try {
-      if (isSale) { if (print) await printInvoicePdf(sale, shop); else await downloadInvoicePdf(sale, shop); }
-      else if (print) window.print();
-      else await downloadPurchasePdf(purchase, shop);
-    } catch (error) { notify({ title: 'Could not prepare PDF', message: getErrorMessage(error), type: 'error' }); }
-    finally { setPdfBusy(false); }
-  };
-  const shareInvoice = async (channel: 'whatsapp' | 'email') => {
-    const phone = sale.customer?.phone || sale.customerPhone || '';
-    const email = sale.customer?.email || '';
-    if (channel === 'whatsapp' && !phone) { notify({ title: 'No customer phone number', message: email ? 'Use Email PDF to prepare an email draft instead.' : 'Add a phone number or email address to the customer first.', type: 'warning' }); return; }
-    if (channel === 'email' && !email) { notify({ title: 'No customer email address', message: phone ? 'Use WhatsApp to open the customer chat instead.' : 'Add a phone number or email address to the customer first.', type: 'warning' }); return; }
-    const target = window.open('about:blank', '_blank');
-    setPdfBusy(true);
-    try {
-      const doc = await createInvoicePdf(sale, shop);
-      if (channel === 'whatsapp') {
-        const message = `Hello ${sale.customer?.name || sale.customerName || ''}, please find invoice ${sale.invoiceNumber}. Thank you, ${shop?.name || 'Power Point Electricals'}.`;
-        const result = await sharePdfViaWhatsApp(doc, sale.invoiceNumber || 'tax-invoice', phone, message, target);
-        if (result === 'shared') notify({ title: 'Share sheet closed', message: 'Check WhatsApp to confirm whether the invoice was sent.', type: 'info' });
-        else if (result === 'downloaded') notify({ title: 'Invoice PDF downloaded', message: 'WhatsApp opened. Attach the downloaded PDF before sending.', type: 'info' });
-      } else {
-        downloadPdfDocument(doc, sale.invoiceNumber || 'tax-invoice');
-      }
-      const attachmentNote = 'The PDF has been downloaded. Please attach it before sending.';
-      if (channel === 'email' && target) {
-        target.location.href = emailDraftUrl(email, `Invoice ${sale.invoiceNumber}`, `Hello ${sale.customer?.name || ''},\n\nPlease find invoice ${sale.invoiceNumber}. ${attachmentNote}\n\nThank you,\n${shop?.name || 'Power Point Electricals'}`);
-      }
-    } catch (error) { target?.close(); notify({ title: 'Could not prepare invoice PDF', message: getErrorMessage(error), type: 'error' }); }
-    finally { setPdfBusy(false); }
-  };
-  const paymentColumns: TableColumn<Payment>[] = [
-    { key: 'date', header: 'Date', cell: (payment) => <div><p className="font-medium">{formatDate(payment.paymentDate)}</p><p className="mt-1 font-mono text-[9px] text-[var(--muted)]">{payment.paymentNumber || getId(payment).slice(-8)}</p></div> },
-    { key: 'mode', header: 'Mode / reference', cell: (payment) => <div><StatusBadge status={payment.paymentMode} /><p className="mt-1 text-[10px] text-[var(--muted)]">{payment.reference || 'No reference'}</p></div> },
-    { key: 'notes', header: 'Notes', cell: (payment) => <span className="text-xs text-[var(--muted)]">{payment.notes || '—'}</span> },
-    { key: 'amount', header: 'Amount', headerClassName: 'text-right', className: 'text-right font-mono font-bold text-emerald-500', cell: (payment) => `+ ${formatCurrency(payment.amount)}` },
-  ];
-  return <><PageHeader eyebrow={isSale ? 'Sales register' : 'Purchase register'} title={isSale ? sale.invoiceNumber : purchase.supplierInvoiceNumber || purchase.billNumber} description={`${isSale ? 'Invoice' : 'Bill'} dated ${formatDate(record.invoiceDate)} · ${titleCase(record.status)}`} actions={<div className="no-print flex flex-wrap gap-2">{isSale && <><Button variant="outline" loading={pdfBusy} disabled={!sale.customer?.phone && !sale.customerPhone} onClick={() => void shareInvoice('whatsapp')} leftIcon={<MessageCircle className="h-4 w-4" />}>WhatsApp PDF</Button><Button variant="outline" loading={pdfBusy} disabled={!sale.customer?.email} onClick={() => void shareInvoice('email')} leftIcon={<Mail className="h-4 w-4" />}>Email PDF</Button></>}<Button variant="outline" loading={pdfBusy} onClick={() => void download(false)} leftIcon={<Download className="h-4 w-4" />}>PDF</Button><Button variant="outline" loading={pdfBusy} onClick={() => void download(true)} leftIcon={<Printer className="h-4 w-4" />}>Print</Button>{record.status !== 'CANCELLED' && <Button variant="secondary" onClick={() => router.push(`/${isSale ? 'sales' : 'purchases'}/${id}/edit`)} leftIcon={<Edit3 className="h-4 w-4" />}>Edit</Button>}</div>} />
-    {record.status === 'CANCELLED' && <Alert variant="danger" className="no-print mb-5" title="Cancelled transaction">This document is retained for audit purposes and does not affect stock or balances.</Alert>}
-    <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_320px]"><Card className="print-sheet overflow-hidden border border-light-on-surface/15 dark:border-dark-on-surface/15 bg-light-surface-container-lowest/80 dark:bg-dark-surface-container-low/75 backdrop-blur-2xl shadow-[0_24px_60px_-15px_rgba(0,27,62,0.15)]"><div className="h-1.5 bg-gradient-to-r from-light-primary via-sky-500 to-light-secondary dark:from-dark-primary dark:to-dark-secondary" /><CardContent className="p-5 sm:p-8"><div className="flex flex-col justify-between gap-6 border-b border-light-on-surface/10 dark:border-dark-on-surface/10 pb-7 sm:flex-row"><div><div className="flex items-center gap-3"><BrandEmblem alt={`${shop?.name || 'Power Point Electricals'} logo`} width={44} height={44} className="h-11 w-11 rounded-xl object-cover shadow-sm" /><div><h2 className="font-headline text-2xl font-bold tracking-tight">{shop?.name || 'Electric Shop'}</h2><p className="mt-1 text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{shop?.address || 'Registered business'}</p></div></div><div className="mt-4 space-y-1 text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant"><p>GSTIN: <span className="font-mono text-light-on-surface dark:text-dark-on-surface">{shop?.gstin || '—'}</span>{shop?.pan && <> · PAN: <span className="font-mono text-light-on-surface dark:text-dark-on-surface">{shop.pan}</span></>}</p><p>{shop?.phone || ''}{shop?.email ? ` · ${shop.email}` : ''}</p></div></div><div className="sm:text-right"><p className="font-headline text-3xl font-extrabold tracking-tight text-light-primary dark:text-dark-primary">{isSale ? 'TAX INVOICE' : 'PURCHASE BILL'}</p><p className="mt-2 font-mono text-sm font-bold">{isSale ? sale.invoiceNumber : purchase.billNumber}</p><div className="mt-3 sm:flex sm:justify-end"><StatusBadge status={record.status} /></div></div></div>
-      <div className="grid gap-5 border-b border-light-on-surface/10 dark:border-dark-on-surface/10 py-6 sm:grid-cols-2"><div><p className="text-[10px] font-bold uppercase tracking-[.16em] text-light-primary dark:text-dark-primary">{isSale ? 'Billed to' : 'Purchased from'}</p><p className="mt-2 text-sm font-bold">{party?.name || (isSale ? sale.customerName : '') || 'Walk-in customer'}</p><div className="mt-2 space-y-1.5 text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">{party?.address && <p className="flex items-start gap-1.5"><MapPin className="mt-0.5 h-3 w-3" />{party.address}{party.city ? `, ${party.city}` : ''}</p>}{party?.phone && <p className="flex items-center gap-1.5"><Phone className="h-3 w-3" />{party.phone}</p>}<p>GSTIN: <span className="font-mono">{party?.gstin || 'Unregistered'}</span></p></div></div><div className="grid grid-cols-2 gap-4 text-xs sm:pl-10"><div><p className="text-light-on-surface-variant dark:text-dark-on-surface-variant">Invoice date</p><p className="mt-1.5 font-semibold">{formatDate(record.invoiceDate)}</p></div><div><p className="text-light-on-surface-variant dark:text-dark-on-surface-variant">Due date</p><p className="mt-1.5 font-semibold">{record.dueDate ? formatDate(record.dueDate) : '—'}</p></div><div><p className="text-light-on-surface-variant dark:text-dark-on-surface-variant">Payment</p><div className="mt-1.5"><StatusBadge status={record.paymentType} /></div></div><div><p className="text-light-on-surface-variant dark:text-dark-on-surface-variant">GST treatment</p><p className="mt-1.5 font-semibold">{totals.totalGst === 0 ? 'No GST / zero rated' : record.gstType === 'INTRA_STATE' ? 'CGST + SGST' : 'IGST'}</p></div></div></div>
-      <div className="-mx-5 overflow-x-auto sm:-mx-8"><table className="w-full min-w-[720px] text-left text-xs"><thead><tr className="border-b border-light-on-surface/10 dark:border-dark-on-surface/10 bg-light-surface-container-low/40 dark:bg-dark-surface-container-low/40 text-[10px] font-semibold uppercase tracking-wider text-light-on-surface-variant dark:text-dark-on-surface-variant"><th className="px-5 py-3 sm:px-8">Description</th><th className="px-3 py-3">HSN</th><th className="px-3 py-3 text-right">Qty</th><th className="px-3 py-3 text-right">Rate</th><th className="px-3 py-3 text-right">Disc.</th><th className="px-3 py-3 text-right">GST</th><th className="px-5 py-3 text-right sm:px-8">Amount</th></tr></thead><tbody className="divide-y divide-light-on-surface/10 dark:divide-dark-on-surface/10">{totals.lines.map((line, index) => <tr key={`${line.itemId}-${index}`}><td className="px-5 py-4 sm:px-8"><p className="font-semibold">{line.name}</p><p className="mt-1 text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{line.unit}</p></td><td className="px-3 py-4 font-mono text-[10px]">{line.hsnCode || '—'}</td><td className="px-3 py-4 text-right font-mono">{formatNumber(line.quantity)}</td><td className="px-3 py-4 text-right font-mono">{formatCurrency(line.rate)}</td><td className="px-3 py-4 text-right font-mono">{formatCurrency(line.discount + line.allocatedDiscount)}</td><td className="px-3 py-4 text-right"><p className="font-mono">{formatCurrency(line.tax)}</p><p className="mt-1 text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{line.gstRate}%</p></td><td className="px-5 py-4 text-right font-mono font-bold sm:px-8">{formatCurrency(line.amount)}</td></tr>)}</tbody></table></div>
-      <div className="grid gap-6 border-t border-light-on-surface/10 dark:border-dark-on-surface/10 pt-6 sm:grid-cols-[1fr_280px]"><div><p className="text-[10px] font-bold uppercase tracking-widest text-light-primary dark:text-dark-primary">Amount in words</p><p className="mt-2 max-w-sm text-xs font-medium leading-5">{amountInWords(total)}</p>{record.notes && <div className="mt-5"><p className="text-[10px] font-bold uppercase tracking-widest text-light-primary dark:text-dark-primary">Notes</p><p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-light-on-surface-variant dark:text-dark-on-surface-variant">{record.notes}</p></div>}<p className="mt-8 text-[10px] leading-5 text-light-on-surface-variant dark:text-dark-on-surface-variant">{shop?.invoiceFooter || 'Thank you for your business.'}</p></div><div className="space-y-2.5 text-xs"><SummaryRow label="Gross subtotal" value={totals.subTotal} /><SummaryRow label="Total discount" value={-totals.totalDiscount} /><SummaryRow label="Taxable amount" value={totals.taxableAmount} />{record.gstType === 'INTRA_STATE' ? <><SummaryRow label="CGST" value={totals.cgst} /><SummaryRow label="SGST" value={totals.sgst} /></> : <SummaryRow label="IGST" value={totals.igst} />}<SummaryRow label="Total GST" value={totals.totalGst} /><SummaryRow label="Round off" value={totals.roundOff} /><div className="mt-3 flex items-center justify-between rounded-xl bg-light-primary/90 dark:bg-dark-primary/90 p-4 text-light-on-primary dark:text-dark-on-primary shadow-md"><span className="text-[10px] font-bold uppercase tracking-wider">Grand total</span><span className="font-mono text-lg font-bold">{formatCurrency(total)}</span></div></div></div>
-    </CardContent></Card>
-    <div className="no-print space-y-5"><Card><CardHeader><CardTitle className="font-headline text-lg font-bold tracking-tight">Payment status</CardTitle><WalletCards className="h-4 w-4 text-light-primary dark:text-dark-primary" /></CardHeader><CardContent><div className="grid grid-cols-2 gap-3"><div className="rounded-xl bg-emerald-500/10 p-3"><p className="text-[10px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400 font-bold">Paid</p><p className="mt-1 font-mono text-lg font-bold text-success">{formatCurrency(paid)}</p></div><div className="rounded-xl bg-amber-500/10 p-3"><p className="text-[10px] uppercase tracking-wider text-amber-600 dark:text-amber-400 font-bold">Balance</p><p className="mt-1 font-mono text-lg font-bold text-warning">{formatCurrency(balance)}</p></div></div>{balance > 0 && record.status === 'COMPLETED' && <Button className="mt-4 w-full" onClick={() => setPaymentOpen(true)} leftIcon={<Plus className="h-4 w-4" />}>{isSale ? 'Record receipt' : 'Record payment'}</Button>}{record.status === 'COMPLETED' && ['ADMIN', 'MANAGER'].includes(user?.role || '') && <Button variant="ghost" className="mt-2 w-full text-red-500 hover:bg-red-500/10 hover:text-red-500" onClick={() => setCancelOpen(true)} leftIcon={<Ban className="h-4 w-4" />}>Cancel {mode}</Button>}</CardContent></Card>
-      <Card><CardHeader><CardTitle className="font-headline text-lg font-bold tracking-tight">Document details</CardTitle><FileText className="h-4 w-4 text-light-primary dark:text-dark-primary" /></CardHeader><CardContent className="space-y-3 text-xs"><div className="flex justify-between"><span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">Created</span><span>{formatDateTime(record.createdAt)}</span></div><div className="flex justify-between"><span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">Last updated</span><span>{formatDateTime(record.updatedAt)}</span></div><div className="flex justify-between"><span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">Line items</span><span className="font-mono">{record.items.length}</span></div><div className="flex justify-between"><span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">Tax treatment</span><span>{titleCase(record.gstType)}</span></div></CardContent></Card></div></div>
-    <Card className="no-print mt-5 overflow-hidden"><CardHeader><div><CardTitle className="font-headline text-lg font-bold tracking-tight">Payment history</CardTitle><p className="mt-1 text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">All receipts and adjustments linked to this {mode}</p></div><Badge variant="primary">{payments.length} entries</Badge></CardHeader><Table columns={paymentColumns} data={payments} keyExtractor={getId} minWidth={650} empty={<EmptyState compact icon={<CreditCard className="h-6 w-6" />} title="No payments yet" description={balance ? 'Use the payment button to record a receipt against this balance.' : 'Payments linked to this document will appear here.'} />} /></Card>
-    <ConfirmDialog open={cancelOpen} onClose={() => setCancelOpen(false)} onConfirm={() => cancelMutation.mutate()} loading={cancelMutation.isPending} title={`Cancel this ${mode}?`} description="The server will reverse stock and outstanding balances. This document will remain available for audit, but cannot be edited again." confirmLabel={`Cancel ${mode}`} /><PaymentFormModal open={paymentOpen} onClose={() => { setPaymentOpen(false); void query.refetch(); }} fixedType={isSale ? 'RECEIVED' : 'PAID'} saleId={isSale ? id : undefined} purchaseId={!isSale ? id : undefined} customerId={isSale ? sale.customerId || getId(sale.customer) : undefined} supplierId={!isSale ? purchase.supplierId || getId(purchase.supplier) : undefined} maxAmount={balance} />
-  </>;
+  const isSale = mode === 'sale';
+  const basePath = isSale ? '/sales' : '/purchases';
+  const listName = isSale ? 'sales' : 'purchases';
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const can = useCan();
+  const shop = useStore((state) => state.shop);
+  const pdf = usePdf();
+  const [cancelling, setCancelling] = useState<Bill[]>([]);
+  const [paymentOpen, setPaymentOpen] = useState(false);
+  const query = useQuery<Bill>({
+    queryKey: [mode, id],
+    queryFn: () => (isSale ? saleService.get(id) : purchaseService.get(id)),
+    // The list already holds this bill, so it opens at once while its payments load.
+    placeholderData: () =>
+      queryClient
+        .getQueriesData<Paginated<Bill>>({ queryKey: [listName] })
+        .flatMap(([, page]) => page?.items || [])
+        .find((row) => getId(row) === id),
+  });
+
+  const back = { href: basePath, label: isSale ? 'Sales' : 'Purchases' };
+  if (query.error || (!query.isLoading && !query.data)) {
+    return (
+      <>
+        <PageHeader back={back} title={isSale ? 'Invoice' : 'Purchase bill'} />
+        <Card>
+          <QueryError error={query.error} onRetry={() => query.refetch()} title={isSale ? 'This invoice could not be opened' : 'This bill could not be opened'} />
+        </Card>
+      </>
+    );
+  }
+  if (!query.data) {
+    return (
+      <div role="status" aria-label="Loading" className="space-y-6">
+        <Skeleton className="h-14 w-64" />
+        <Skeleton className="h-[36rem] w-full" />
+      </div>
+    );
+  }
+
+  const bill = query.data;
+  const sale = bill as Sale;
+  const purchase = bill as Purchase;
+  const number = isSale ? sale.invoiceNumber : purchaseNumber(purchase);
+  const partyName = isSale ? customerName(sale) : purchase.supplier?.name || 'Supplier';
+  const canEdit = bill.status !== 'CANCELLED' && (isSale ? can.sell : can.buy);
+  const canCancel = bill.status !== 'CANCELLED' && (bill.status === 'DRAFT' ? canEdit : isSale ? can.manage : can.buy);
+  const draft = bill.status === 'DRAFT';
+  const source = isSale ? salePdf(sale, shop) : purchasePdf(purchase, shop);
+  const madeBy = isSale && typeof sale.createdBy === 'object' ? sale.createdBy.name : '';
+
+  return (
+    <>
+      <PageHeader
+        back={back}
+        title={number}
+        badge={<StatusBadge status={billStatus(bill)} />}
+        description={`${partyName} · ${formatDate(bill.invoiceDate)}`}
+        actions={
+          <>
+            <Button variant="secondary" loading={pdf.busy === 'download'} onClick={() => void pdf.download(source)} leftIcon={<Download className="h-4 w-4" />}>
+              PDF
+            </Button>
+            <Button variant="secondary" loading={pdf.busy === 'print'} onClick={() => void pdf.print(source)} leftIcon={<Printer className="h-4 w-4" />}>
+              Print
+            </Button>
+            {isSale && (
+              <DropdownMenu
+                label="Share"
+                triggerClassName={buttonClass('secondary')}
+                trigger={
+                  <>
+                    <Share2 className="h-4 w-4" aria-hidden="true" />
+                    Share
+                  </>
+                }
+                items={[
+                  {
+                    label: 'WhatsApp',
+                    icon: <MessageCircle />,
+                    onClick: () => void pdf.whatsapp(source, { ...saleMessage(sale, shop), missing: 'This bill has no customer phone number. Add one by editing the bill or the customer.' }),
+                  },
+                  {
+                    label: 'Email',
+                    icon: <Mail />,
+                    onClick: () => void pdf.email(source, { ...saleMessage(sale, shop), missing: 'This customer has no email address. Add one to their details first.' }),
+                  },
+                ]}
+              />
+            )}
+            {canEdit && (
+              <ButtonLink href={`${basePath}/${id}/edit`} variant={draft ? 'primary' : 'secondary'} leftIcon={<Pencil className="h-4 w-4" />}>
+                {draft ? 'Continue' : 'Edit'}
+              </ButtonLink>
+            )}
+            <DropdownMenu
+              label="More actions"
+              trigger={<MoreHorizontal className="h-4 w-4" />}
+              triggerClassName={buttonClass('secondary', 'icon')}
+              items={[{ label: draft ? 'Discard draft' : isSale ? 'Cancel invoice' : 'Cancel bill', icon: <Ban />, danger: true, hidden: !canCancel, onClick: () => setCancelling([bill]) }]}
+            />
+          </>
+        }
+      />
+      {bill.status === 'CANCELLED' && (
+        <Alert variant="warning" className="no-print mb-5" title="This bill is cancelled">
+          It is kept for your records and does not count towards stock, balances or reports.
+        </Alert>
+      )}
+
+      <div className="grid items-start gap-5 min-[1360px]:grid-cols-[minmax(0,1fr)_20rem]">
+        <BillSheet bill={bill} isSale={isSale} />
+        <div className="no-print space-y-5">
+          <PaymentPanel bill={bill} isSale={isSale} loading={query.isPlaceholderData} onRecord={can.finance ? () => setPaymentOpen(true) : undefined} />
+          <Card>
+            <dl className="space-y-2.5 p-4 text-13 sm:p-5">
+              {madeBy && <InfoRow label="Made by" value={madeBy} />}
+              <InfoRow label="Created" value={formatDateTime(bill.createdAt)} />
+              <InfoRow label="Last changed" value={formatDateTime(bill.updatedAt)} />
+            </dl>
+          </Card>
+        </div>
+      </div>
+
+      <ConfirmRecords
+        targets={cancelling}
+        onClose={() => setCancelling([])}
+        run={(record) => (isSale ? saleService.cancel(getId(record)) : purchaseService.cancel(getId(record)))}
+        onDone={() => draft && router.push(basePath)}
+        title={draft ? 'Discard this draft?' : `Cancel ${isSale ? 'invoice' : 'bill'} ${number}?`}
+        description={
+          draft
+            ? 'It has not changed any stock or balance. Discarded drafts move to Cancelled and cannot be reopened.'
+            : isSale
+              ? 'The stock is put back and the unpaid amount comes off the customer’s balance. Payments already received stay in your cash book. This cannot be undone.'
+              : 'The stock it added is taken out again and the unpaid amount comes off what you owe. Payments already made stay in your cash book. This cannot be undone.'
+        }
+        confirmLabel={draft ? 'Discard' : isSale ? 'Cancel invoice' : 'Cancel bill'}
+        success={() => (draft ? 'Draft discarded' : isSale ? 'Invoice cancelled' : 'Purchase cancelled')}
+        failure={draft ? 'The draft was not discarded' : isSale ? 'The invoice was not cancelled' : 'The purchase was not cancelled'}
+      />
+      <PaymentFormModal
+        open={paymentOpen}
+        onClose={() => setPaymentOpen(false)}
+        bill={bill}
+        fixedType={isSale ? 'RECEIVED' : 'PAID'}
+      />
+    </>
+  );
 }
-function SummaryRow({ label, value }: { label: string; value: number }) { return <div className="flex justify-between gap-4"><span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">{label}</span><span className="font-mono font-medium">{formatCurrency(value)}</span></div>; }

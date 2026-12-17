@@ -5,21 +5,28 @@ export function dateRange(
   endDate?: Date,
 ): Prisma.DateTimeFilter | undefined {
   if (!startDate && !endDate) return undefined;
-  const end = endDate ? new Date(endDate) : undefined;
-  if (end && endDate && /^\d{4}-\d{2}-\d{2}$/.test(endDate.toISOString().slice(0, 10))) {
-    end.setUTCHours(23, 59, 59, 999);
-  }
-  return { ...(startDate ? { gte: startDate } : {}), ...(end ? { lte: end } : {}) };
+  return { ...(startDate ? { gte: startDate } : {}), ...(endDate ? { lte: endOfDay(endDate) } : {}) };
 }
 
-export function startOfDay(date = new Date()): Date {
+/** The last moment of the day a date filter names, so documents dated that day are included. */
+export function endOfDay(date: Date): Date {
   const result = new Date(date);
-  result.setHours(0, 0, 0, 0);
+  result.setUTCHours(23, 59, 59, 999);
   return result;
 }
 
-export function startOfMonth(date = new Date()): Date {
-  const result = startOfDay(date);
-  result.setDate(1);
+const shopCalendar = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" });
+
+/**
+ * Today's date in India as UTC midnight, which is how document dates are stored. Using the
+ * server's own clock would show yesterday's figures until 5:30 am on a UTC host.
+ */
+export function startOfDay(now = new Date()): Date {
+  return new Date(`${shopCalendar.format(now)}T00:00:00.000Z`);
+}
+
+export function startOfMonth(now = new Date()): Date {
+  const result = startOfDay(now);
+  result.setUTCDate(1);
   return result;
 }

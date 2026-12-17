@@ -1,6 +1,6 @@
 import { GstType, PaymentMode, PaymentStatus, PaymentType, SaleStatus, Unit } from "@prisma/client";
 import { z } from "zod";
-import { nonNegativeMoney, objectId, optionalDate, optionalText, paginationQuery } from "./common";
+import { clearableDate, hsnCodeOrEmpty, nonNegativeMoney, objectId, optionalText, paginationQuery, queryBoolean, updateSchemaFor } from "./common";
 
 const inventoryLineSchema = z.object({
   custom: z.literal(false).optional(),
@@ -16,10 +16,7 @@ const customLineSchema = z.object({
   itemId: z.never().optional(),
   name: z.string().trim().min(1).max(200),
   description: optionalText,
-  hsnCode: z.preprocess(
-    (value) => (value === "" || value === null ? undefined : value),
-    z.string().trim().regex(/^\d{4,8}$/, "HSN code must contain 4 to 8 digits").optional(),
-  ),
+  hsnCode: hsnCodeOrEmpty,
   unit: z.enum(Unit).default("NOS"),
   quantity: z.coerce.number().finite().positive().max(1_000_000),
   rate: nonNegativeMoney,
@@ -35,7 +32,7 @@ export const saleCreateSchema = z.object({
   customerName: z.string().trim().max(200).optional().nullable(),
   customerPhone: z.string().trim().max(20).optional().nullable(),
   invoiceDate: z.coerce.date(),
-  dueDate: optionalDate,
+  dueDate: clearableDate,
   gstType: z.enum(GstType),
   paymentType: z.enum(PaymentType),
   status: z.enum([SaleStatus.DRAFT, SaleStatus.COMPLETED]).optional(),
@@ -46,9 +43,7 @@ export const saleCreateSchema = z.object({
   items: z.array(saleLineSchema).min(1).max(200),
 });
 
-export const saleUpdateSchema = saleCreateSchema.partial().extend({
-  items: z.array(saleLineSchema).min(1).max(200).optional(),
-});
+export const saleUpdateSchema = updateSchemaFor(saleCreateSchema);
 
 export const saleQuerySchema = paginationQuery.extend({
   customerId: objectId.optional(),
@@ -56,4 +51,5 @@ export const saleQuerySchema = paginationQuery.extend({
   paymentStatus: z.enum(PaymentStatus).optional(),
   paymentType: z.enum(PaymentType).optional(),
   gstType: z.enum(GstType).optional(),
+  hasBalance: queryBoolean.optional(),
 });

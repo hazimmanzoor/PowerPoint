@@ -10,7 +10,9 @@
 | CSRF | Opaque session cookies require timing-safe CSRF tokens and exact allowed Origin on writes. Legacy JWTs are rejected. Bearer/native requests do not use ambient cookies. |
 | XSS | React output is escaped; no user-controlled `dangerouslySetInnerHTML` found in the reviewed source. Static theme bootstrap script is constant. |
 | Passwords | bcrypt cost 12 and password policy are present. |
-| Authorization / tenant scope | Business routes use authentication and role checks; reviewed item, party, transaction, order, report, backup, and user data access is shop scoped. Cross-tenant workflow assertions already exist in `scripts/workflow-test.mjs` and `scripts/order-test.mjs`. |
+| Page headers | The web app sends `frame-ancestors 'none'`, `nosniff`, a referrer policy, and a permissions policy that allows only its own use of camera and location. |
+| Request size | JSON bodies are limited to 5 MB. The 50 MB limit for a backup applies only after the owner's session is checked. |
+| Authorization / tenant scope | Business routes use authentication and role checks; reviewed item, party, transaction, order, report, backup, and user data access is shop scoped. Financial reports are limited to owner, manager, and accountant, and only owner and manager may change credit limits and opening balances. Cross-tenant workflow assertions already exist in `scripts/workflow-test.mjs` and `scripts/order-test.mjs`. |
 | Login protection | Auth throttle reduced from 50 to 10 failed requests per 15 minutes per process/IP. Multi-instance deployments need a shared limiter store to enforce a global limit. |
 | CORS | Exact configured frontend origin allowlist with credentials; browser cookie writes independently validate Origin. |
 | Logs | Startup and request error handlers no longer print raw exception text/objects that may carry connection details. Prisma logs omit query event logging. |

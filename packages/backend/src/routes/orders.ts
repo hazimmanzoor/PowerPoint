@@ -40,7 +40,7 @@ salesOrderRouter.get("/", validate({ query: orderQuerySchema }), asyncHandler(as
     ] })) as Prisma.SalesOrderWhereInput[] } : {}),
   };
   const [items, total] = await Promise.all([
-    prisma.salesOrder.findMany({ where, include: salesOrderInclude, orderBy: { orderDate: query.sortOrder }, skip: (query.page - 1) * query.limit, take: query.limit }),
+    prisma.salesOrder.findMany({ where, include: salesOrderInclude, orderBy: [{ orderDate: query.sortOrder }, { sequence: query.sortOrder }], skip: (query.page - 1) * query.limit, take: query.limit }),
     prisma.salesOrder.count({ where }),
   ]);
   sendSuccess(res, paginated(items, total, query.page, query.limit));
@@ -107,7 +107,7 @@ purchaseOrderRouter.get("/", validate({ query: orderQuerySchema }), asyncHandler
     ] })) as Prisma.PurchaseOrderWhereInput[] } : {}),
   };
   const [items, total] = await Promise.all([
-    prisma.purchaseOrder.findMany({ where, include: purchaseOrderInclude, orderBy: { orderDate: query.sortOrder }, skip: (query.page - 1) * query.limit, take: query.limit }),
+    prisma.purchaseOrder.findMany({ where, include: purchaseOrderInclude, orderBy: [{ orderDate: query.sortOrder }, { sequence: query.sortOrder }], skip: (query.page - 1) * query.limit, take: query.limit }),
     prisma.purchaseOrder.count({ where }),
   ]);
   sendSuccess(res, paginated(items, total, query.page, query.limit));

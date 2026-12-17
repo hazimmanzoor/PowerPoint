@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { Decimal } from "decimal.js";
 import type { z } from "zod";
-import { prisma } from "../db";
+import { runTransaction } from "../db";
 import type { purchaseCreateSchema, purchaseUpdateSchema } from "../validations/purchase";
 import { AppError } from "../utils/errors";
 import { calculateInvoice, type InvoiceLineInput } from "../utils/gst";
@@ -115,11 +115,11 @@ async function createPurchaseRecord(tx: Tx, shopId: string, userId: string, inpu
 
 export async function createPurchase(shopId: string, userId: string, input: PurchaseInput, existingTx?: Tx) {
   if (existingTx) return createPurchaseRecord(existingTx, shopId, userId, input);
-  return prisma.$transaction((tx) => createPurchaseRecord(tx, shopId, userId, input), { timeout: 30_000 });
+  return runTransaction((tx) => createPurchaseRecord(tx, shopId, userId, input));
 }
 
 export async function updatePurchase(shopId: string, userId: string, id: string, input: PurchaseUpdate) {
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     const old = await getPurchaseOrThrow(tx, shopId, id);
     if (old.status === "CANCELLED") throw new AppError("A cancelled purchase cannot be edited", 409, "PURCHASE_CANCELLED");
     const nextStatus = input.status ?? old.status;
@@ -213,11 +213,11 @@ export async function updatePurchase(shopId: string, userId: string, id: string,
       }
     }
     return tx.purchase.findUniqueOrThrow({ where: { id: old.id }, include: purchaseInclude });
-  }, { timeout: 30_000 });
+  });
 }
 
 export async function cancelPurchase(shopId: string, id: string) {
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     const purchase = await getPurchaseOrThrow(tx, shopId, id);
     if (purchase.status === "CANCELLED") return purchase;
     if (purchase.status === "COMPLETED") {
@@ -226,5 +226,5 @@ export async function cancelPurchase(shopId: string, id: string) {
     }
     await tx.purchase.update({ where: { id: purchase.id }, data: { status: "CANCELLED", cancelledAt: new Date() } });
     return tx.purchase.findUniqueOrThrow({ where: { id: purchase.id }, include: purchaseInclude });
-  }, { timeout: 30_000 });
+  });
 }

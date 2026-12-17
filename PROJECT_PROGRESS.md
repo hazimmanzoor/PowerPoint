@@ -529,3 +529,34 @@ The browser failures involve outdated selectors, numeric supplier indexes, local
 - Disabling zoom can reduce accessibility for users who depend on pinch zoom; the browser’s own accessibility zoom settings remain the fallback.
 - Native date-picker popover appearance differs across Safari/Chrome/OS; CSS keeps the input control within its container, but a native calendar popup cannot be forcibly constrained by the page stylesheet.
 - Exact next steps: review this diff → verify layouts and date inputs on iPhone Safari and desktop → test a duplicate barcode scan and custom catalogue item on staging → measure save timings against staging → commit/push only after acceptance.
+
+## Billing fixes and new design — 2026-12-17
+
+### Completed
+
+- Edits only change the fields that were edited. Before, switching an item off set its prices, GST rate and stock to 0, and changing a customer's phone removed the credit limit.
+- Saving a part-paid credit bill no longer reverses its receipts.
+- Bills, orders and cancellations saved at the same moment no longer fail; the API tries again when two of them touch the same record.
+- The web app adds up a bill exactly as the API does, including the shop's round-off setting.
+- Reports: the closing stock is right for past dates, "today" and "this month" follow India time, the last day of a range is included, and GSTR-1 is grouped by rate and place of supply.
+- The suggested GST rates are current again: 18% for LED lamps and light fittings (since 18 July 2022) and for air conditioners (since 22 September 2025). They were 12% and 28%.
+- Sales staff cannot open financial reports or change credit limits and opening balances. Pages a role may not use say so.
+- New design on every page for phone, tablet and desktop, in light and dark: new pages for a supplier, an unknown address and your account, a search for pages, bills, items and customers (Ctrl+K), and unfinished bills that survive a reload.
+- Sign-in: the password reset link works again, signing out clears the last person's data, and a link can no longer send people to another site after login.
+- Kept as decided earlier: 0% GST by default, no pinch zoom, swipe up to dismiss a message, continuous scanning, and profit per bill for the owner only.
+
+### Changed on purpose
+
+- "Design style" is gone from Settings: no stylesheet used it. Light, dark and system are in the top bar, and in the account menu on phones.
+- Error messages say what to correct instead of starting with a code such as `VALIDATION_ERROR`.
+
+### Verification, pending tasks and known issues
+
+- Results and what was not checked: [docs/VERIFICATION.md](docs/VERIFICATION.md).
+- Receipts of a cancelled sale stay in the cash book and the day book.
+- `/reports/dashboard` still returns profit figures to staff; only the pages hide them.
+- No job runs the automatic backup setting.
+- Items saved at an old GST rate keep it until someone changes it. Their edit page offers the current rate.
+- An accountant should confirm the suggested GST rates in `packages/backend/src/utils/hsn.ts`.
+- The demo seed replaces any shop named "Power Point Electricals". Never run it on real data.
+- Exact next steps: review the pull request → try barcode scanning, printing and a password reset email on staging → check items still at 12% or 28% GST → deploy the API and the web app together, because the new pages use fields the new API adds.

@@ -1,11 +1,6 @@
 import { Unit } from "@prisma/client";
 import { z } from "zod";
-import { nonNegativeMoney, optionalText, paginationQuery, queryBoolean } from "./common";
-
-const hsnCode = z.preprocess(
-  (value) => (value === "" || value === null ? undefined : value),
-  z.string().trim().regex(/^\d{4,8}$/, "HSN code must contain 4 to 8 digits").optional(),
-);
+import { hsnCodeOrEmpty, nonNegativeMoney, optionalText, paginationQuery, queryBoolean, updateSchemaFor } from "./common";
 
 export const itemCreateSchema = z.object({
   name: z.string().trim().min(1).max(200),
@@ -15,7 +10,7 @@ export const itemCreateSchema = z.object({
   description: optionalText,
   category: z.string().trim().max(100).optional().nullable(),
   location: z.string().trim().max(150).optional().nullable(),
-  hsnCode,
+  hsnCode: hsnCodeOrEmpty,
   unit: z.enum(Unit).default("NOS"),
   purchasePrice: nonNegativeMoney.default(0),
   sellingPrice: nonNegativeMoney.default(0),
@@ -28,7 +23,7 @@ export const itemCreateSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
-export const itemUpdateSchema = itemCreateSchema.partial();
+export const itemUpdateSchema = updateSchemaFor(itemCreateSchema);
 
 export const itemQuerySchema = paginationQuery.extend({
   category: z.string().trim().optional(),

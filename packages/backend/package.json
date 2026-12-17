@@ -14,7 +14,7 @@
     "seed": "tsx prisma/seed.ts",
     "prisma:seed": "tsx prisma/seed.ts",
     "typecheck": "tsc --noEmit",
-    "test:security": "tsx --test test/security.test.ts"
+    "test:security": "tsx --test test/security.test.ts test/updates.test.ts test/totals.test.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

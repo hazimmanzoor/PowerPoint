@@ -19,6 +19,11 @@ const daysAgo = (days: number, hour = 10): Date => {
 
 async function clearDemoShop(shopId: string): Promise<void> {
   await prisma.$transaction(async (tx) => {
+    // Orders go first: their lines point at the items, customers and suppliers below.
+    await tx.salesOrderItem.deleteMany({ where: { shopId } });
+    await tx.purchaseOrderItem.deleteMany({ where: { shopId } });
+    await tx.salesOrder.deleteMany({ where: { shopId } });
+    await tx.purchaseOrder.deleteMany({ where: { shopId } });
     await tx.payment.deleteMany({ where: { shopId } });
     await tx.saleItem.deleteMany({ where: { shopId } });
     await tx.purchaseItem.deleteMany({ where: { shopId } });
@@ -30,6 +35,7 @@ async function clearDemoShop(shopId: string): Promise<void> {
     await tx.customer.deleteMany({ where: { shopId } });
     await tx.supplier.deleteMany({ where: { shopId } });
     await tx.settings.deleteMany({ where: { shopId } });
+    await tx.userSession.deleteMany({ where: { shopId } });
     await tx.user.deleteMany({ where: { shopId } });
     await tx.shop.deleteMany({ where: { id: shopId } });
   });
@@ -85,8 +91,8 @@ export async function seed(force = true): Promise<void> {
     { name: "Finolex 2.5 sq mm Copper Wire 90m", sku: "WIRE-FN-25", category: "Wires & Cables", hsnCode: "854419", unit: "ROLL" as const, purchasePrice: 2250, sellingPrice: 2599, mrp: 2799, gstRate: 18, stock: 6, lowStockThreshold: 4 },
     { name: "Anchor Roma 6A Modular Switch", sku: "SW-AN-6A", category: "Switches", hsnCode: "853650", unit: "NOS" as const, purchasePrice: 58, sellingPrice: 85, mrp: 99, gstRate: 18, stock: 45, lowStockThreshold: 20 },
     { name: "Legrand Myrius 16A Socket", sku: "SOC-LG-16A", category: "Switches & Sockets", hsnCode: "853669", unit: "NOS" as const, purchasePrice: 148, sellingPrice: 205, mrp: 230, gstRate: 18, stock: 24, lowStockThreshold: 12 },
-    { name: "Philips 9W LED Bulb", sku: "LED-PH-9W", category: "Lighting", hsnCode: "853952", unit: "NOS" as const, purchasePrice: 72, sellingPrice: 110, mrp: 125, gstRate: 12, stock: 60, lowStockThreshold: 24 },
-    { name: "Syska 20W LED Batten", sku: "LED-SY-20W", category: "Lighting", hsnCode: "940511", unit: "NOS" as const, purchasePrice: 185, sellingPrice: 265, mrp: 299, gstRate: 12, stock: 20, lowStockThreshold: 10 },
+    { name: "Philips 9W LED Bulb", sku: "LED-PH-9W", category: "Lighting", hsnCode: "853952", unit: "NOS" as const, purchasePrice: 72, sellingPrice: 110, mrp: 125, gstRate: 18, stock: 60, lowStockThreshold: 24 },
+    { name: "Syska 20W LED Batten", sku: "LED-SY-20W", category: "Lighting", hsnCode: "940511", unit: "NOS" as const, purchasePrice: 185, sellingPrice: 265, mrp: 299, gstRate: 18, stock: 20, lowStockThreshold: 10 },
     { name: "Havells 32A Double Pole MCB", sku: "MCB-HV-32A", category: "Protection", hsnCode: "853620", unit: "NOS" as const, purchasePrice: 415, sellingPrice: 545, mrp: 599, gstRate: 18, stock: 12, lowStockThreshold: 8 },
     { name: "Orient Aeroquiet 1200mm Ceiling Fan", sku: "FAN-OR-1200", category: "Fans", hsnCode: "841451", unit: "NOS" as const, purchasePrice: 1850, sellingPrice: 2399, mrp: 2699, gstRate: 18, stock: 5, lowStockThreshold: 4 },
     { name: "PVC Electrical Insulation Tape", sku: "TAPE-PVC-01", category: "Accessories", hsnCode: "391910", unit: "NOS" as const, purchasePrice: 18, sellingPrice: 35, mrp: 40, gstRate: 18, stock: 80, lowStockThreshold: 30 },
@@ -120,8 +126,8 @@ export async function seed(force = true): Promise<void> {
   await createPurchase(shop.id, owner.id, {
     supplierId: suppliers[1].id, supplierBillNumber: "NLT-DEL-9081", billDate: daysAgo(28), gstType: "INTER", paymentType: "CREDIT", paymentMode: "BANK_TRANSFER", paidAmount: 10000, discount: 100,
     items: [
-      { itemId: item("LED-PH-9W").id, quantity: 100, rate: 69, discount: 0, gstRate: 12 },
-      { itemId: item("LED-SY-20W").id, quantity: 30, rate: 180, discount: 0, gstRate: 12 },
+      { itemId: item("LED-PH-9W").id, quantity: 100, rate: 69, discount: 0, gstRate: 18 },
+      { itemId: item("LED-SY-20W").id, quantity: 30, rate: 180, discount: 0, gstRate: 18 },
     ],
   });
   await createPurchase(shop.id, owner.id, {
@@ -144,8 +150,8 @@ export async function seed(force = true): Promise<void> {
   await createSale(shop.id, users[2].id, {
     customerId: customers[1].id, invoiceDate: daysAgo(11), dueDate: daysAgo(-4), gstType: "INTRA", paymentType: "CASH", paymentMode: "BANK_TRANSFER", discount: 0,
     items: [
-      { itemId: item("LED-SY-20W").id, quantity: 12, rate: 260, discount: 0, gstRate: 12 },
-      { itemId: item("LED-PH-9W").id, quantity: 30, rate: 105, discount: 0, gstRate: 12 },
+      { itemId: item("LED-SY-20W").id, quantity: 12, rate: 260, discount: 0, gstRate: 18 },
+      { itemId: item("LED-PH-9W").id, quantity: 30, rate: 105, discount: 0, gstRate: 18 },
     ],
   });
   await createSale(shop.id, users[1].id, {
@@ -158,7 +164,7 @@ export async function seed(force = true): Promise<void> {
   await createSale(shop.id, users[2].id, {
     customerId: customers[3].id, invoiceDate: daysAgo(4), gstType: "INTRA", paymentType: "CASH", paymentMode: "CASH", discount: 20,
     items: [
-      { itemId: item("LED-PH-9W").id, quantity: 6, rate: 110, discount: 0, gstRate: 12 },
+      { itemId: item("LED-PH-9W").id, quantity: 6, rate: 110, discount: 0, gstRate: 18 },
       { itemId: item("TAPE-PVC-01").id, quantity: 5, rate: 35, discount: 0, gstRate: 18 },
     ],
   });
@@ -166,7 +172,7 @@ export async function seed(force = true): Promise<void> {
     invoiceDate: daysAgo(1), gstType: "INTRA", paymentType: "CASH", paymentMode: "UPI", discount: 0,
     items: [
       { itemId: item("SW-AN-6A").id, quantity: 4, rate: 85, discount: 0, gstRate: 18 },
-      { itemId: item("LED-PH-9W").id, quantity: 4, rate: 110, discount: 0, gstRate: 12 },
+      { itemId: item("LED-PH-9W").id, quantity: 4, rate: 110, discount: 0, gstRate: 18 },
     ],
   });
   await createPayment(shop.id, owner.id, {

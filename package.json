@@ -30,6 +30,7 @@
     "test:custom-sale": "node scripts/custom-sale-test.mjs",
     "test:session": "node scripts/session-test.mjs",
     "test:orders": "node scripts/order-test.mjs",
+    "test:updates": "node scripts/update-test.mjs",
     "test:security": "npm run test:security --workspace packages/backend"
   },
   "devDependencies": {

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type { z } from "zod";
-import { prisma } from "../db";
+import { runTransaction } from "../db";
+import { startOfDay } from "../utils/dates";
 import { AppError } from "../utils/errors";
 import { calculateInvoice } from "../utils/gst";
 import { number } from "../utils/money";
@@ -129,7 +130,7 @@ function existingPurchaseLines(order: Prisma.PurchaseOrderGetPayload<{ include: 
 }
 
 export async function createSalesOrder(shopId: string, userId: string, input: SalesOrderInput) {
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     await validateCustomer(tx, shopId, input.customerId);
     const itemRecords = await loadInvoiceItems(tx, shopId, input.items);
     const totals = calculateInvoice(input.items, itemRecords, input.gstType, input.discount, await shouldRoundOff(tx, shopId));
@@ -151,11 +152,11 @@ export async function createSalesOrder(shopId: string, userId: string, input: Sa
       },
     });
     return tx.salesOrder.findUniqueOrThrow({ where: { id: order.id }, include: salesOrderInclude });
-  }, { timeout: 30_000 });
+  });
 }
 
 export async function updateSalesOrder(shopId: string, id: string, input: SalesOrderUpdate) {
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     const old = await tx.salesOrder.findFirst({ where: { id, shopId }, include: salesOrderInclude });
     if (!old) throw new AppError("Sales order not found", 404, "SALES_ORDER_NOT_FOUND");
     const status = input.status ?? old.status;
@@ -187,7 +188,7 @@ export async function updateSalesOrder(shopId: string, id: string, input: SalesO
       },
       include: salesOrderInclude,
     });
-  }, { timeout: 30_000 });
+  });
 }
 
 export async function convertSalesOrder(shopId: string, userId: string, id: string) {
@@ -201,7 +202,7 @@ const cents = (value: number) => Math.round((value + Number.EPSILON) * 100) / 10
 
 export async function fulfillSalesOrder(shopId: string, userId: string, id: string, request?: FulfillmentRequest) {
   const requestId = request?.requestId || randomUUID();
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     const order = await tx.salesOrder.findFirst({ where: { id, shopId }, include: salesOrderInclude });
     if (!order) throw new AppError("Sales order not found", 404, "SALES_ORDER_NOT_FOUND");
     const history = Array.isArray(order.fulfillments) ? order.fulfillments as unknown as FulfillmentRecord[] : [];
@@ -234,7 +235,7 @@ export async function fulfillSalesOrder(shopId: string, userId: string, id: stri
     const fulfillmentDiscount = allRemainingSelected ? remainingOrderDiscount : cents(remainingOrderDiscount * selectedBase / (outstandingBase || 1));
     const input: SaleInput = {
       customerId: order.customerId,
-      invoiceDate: new Date(),
+      invoiceDate: startOfDay(),
       dueDate: order.expectedDate ?? undefined,
       gstType: order.gstType,
       paymentType: "CREDIT",
@@ -266,11 +267,11 @@ export async function fulfillSalesOrder(shopId: string, userId: string, id: stri
     if (!saved.count) throw new AppError("This order changed in another request. Refresh and review its fulfillment history.", 409, "FULFILLMENT_CONCURRENT_UPDATE");
     const converted = await tx.salesOrder.findUniqueOrThrow({ where: { id: order.id }, include: salesOrderInclude });
     return { order: converted, sale };
-  }, { timeout: 30_000 });
+  });
 }
 
 export async function createPurchaseOrder(shopId: string, userId: string, input: PurchaseOrderInput) {
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     await validateSupplier(tx, shopId, input.supplierId);
     const itemRecords = await loadInvoiceItems(tx, shopId, input.items);
     const totals = calculateInvoice(input.items, itemRecords, input.gstType, input.discount, await shouldRoundOff(tx, shopId));
@@ -292,11 +293,11 @@ export async function createPurchaseOrder(shopId: string, userId: string, input:
       },
     });
     return tx.purchaseOrder.findUniqueOrThrow({ where: { id: order.id }, include: purchaseOrderInclude });
-  }, { timeout: 30_000 });
+  });
 }
 
 export async function updatePurchaseOrder(shopId: string, id: string, input: PurchaseOrderUpdate) {
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     const old = await tx.purchaseOrder.findFirst({ where: { id, shopId }, include: purchaseOrderInclude });
     if (!old) throw new AppError("Purchase order not found", 404, "PURCHASE_ORDER_NOT_FOUND");
     const status = input.status ?? old.status;
@@ -328,7 +329,7 @@ export async function updatePurchaseOrder(shopId: string, id: string, input: Pur
       },
       include: purchaseOrderInclude,
     });
-  }, { timeout: 30_000 });
+  });
 }
 
 export async function convertPurchaseOrder(shopId: string, userId: string, id: string) {
@@ -337,7 +338,7 @@ export async function convertPurchaseOrder(shopId: string, userId: string, id: s
 
 export async function fulfillPurchaseOrder(shopId: string, userId: string, id: string, request?: FulfillmentRequest) {
   const requestId = request?.requestId || randomUUID();
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     const order = await tx.purchaseOrder.findFirst({ where: { id, shopId }, include: purchaseOrderInclude });
     if (!order) throw new AppError("Purchase order not found", 404, "PURCHASE_ORDER_NOT_FOUND");
     const history = Array.isArray(order.fulfillments) ? order.fulfillments as unknown as FulfillmentRecord[] : [];
@@ -371,7 +372,7 @@ export async function fulfillPurchaseOrder(shopId: string, userId: string, id: s
     const input: PurchaseInput = {
       supplierId: order.supplierId,
       supplierBillNumber: history.length ? `${order.orderNumber}-${String(history.length + 1).padStart(2, "0")}` : order.orderNumber,
-      billDate: new Date(),
+      billDate: startOfDay(),
       dueDate: order.expectedDate ?? undefined,
       gstType: order.gstType,
       paymentType: "CREDIT",
@@ -398,5 +399,5 @@ export async function fulfillPurchaseOrder(shopId: string, userId: string, id: s
     if (!saved.count) throw new AppError("This order changed in another request. Refresh and review its fulfillment history.", 409, "FULFILLMENT_CONCURRENT_UPDATE");
     const converted = await tx.purchaseOrder.findUniqueOrThrow({ where: { id: order.id }, include: purchaseOrderInclude });
     return { order: converted, purchase };
-  }, { timeout: 30_000 });
+  });
 }

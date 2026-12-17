@@ -32,9 +32,9 @@ All IDs are MongoDB ObjectId strings. List responses are paginated where applica
 |---|---|---|
 | GET/PUT/PATCH `/api/shop` | Read/update business profile | Authenticated; updates require owner/manager |
 | GET `/api/shop/stats` | Shop summary | Authenticated |
-| GET/POST `/api/items` | Search/list or create item | Reads authenticated; create/update/deactivate owner/manager |
+| GET/POST `/api/items` | Search/list or create item. `lowStock=true` and `outOfStock=true` filter by stock | Reads authenticated; create/update/deactivate owner/manager |
 | GET `/api/items/categories` | Existing category values | Authenticated |
-| GET `/api/items/low-stock` | Low-stock list | Authenticated |
+| GET `/api/items/low-stock` | Active items at or below their `lowStockThreshold`; a threshold of 0 means no warning | Authenticated |
 | GET `/api/items/hsn-suggestion/:hsnCode` | HSN description/GST-rate suggestion | Authenticated |
 | PATCH `/api/items/bulk-stock` | Bulk stock adjustment | Owner/manager |
 | GET `/api/items/:id` | Read one shop-scoped item | Authenticated |
@@ -44,18 +44,18 @@ All IDs are MongoDB ObjectId strings. List responses are paginated where applica
 | GET/POST `/api/suppliers` | List/create suppliers | Create role-checked |
 | GET `/api/{customers,suppliers}/:id` | Read party profile | Authenticated |
 | GET `/api/{customers,suppliers}/:id/statement` | Party ledger statement | Authenticated |
-| PUT/PATCH `/api/{customers,suppliers}/:id` | Update party | Writer roles |
+| PUT/PATCH `/api/{customers,suppliers}/:id` | Update party | Writer roles; for customers, only owner/manager may change `creditLimit` and `openingBalance` (403 `MANAGER_REQUIRED`) |
 | PUT/PATCH `/api/{customers,suppliers}/:id/credit-limit` | Set credit limit | Owner/manager |
 | POST `/api/{customers,suppliers}/:id/adjust-credit` | Post balance adjustment | Owner/manager |
 | DELETE `/api/{customers,suppliers}/:id` | Deactivate party without deleting history | Owner/manager |
-| GET/POST `/api/sales` | List/create sales | Creation: owner/manager/staff |
+| GET/POST `/api/sales` | List/create sales. `hasBalance=true` lists completed invoices with money still to collect | Creation: owner/manager/staff |
 | GET `/api/sales/next-invoice-number` | Preview next invoice number | Authenticated |
 | GET `/api/sales/hsn-summary` | Sale HSN/tax summary | Authenticated |
 | GET `/api/sales/:id` | Sale detail | Authenticated |
 | GET `/api/sales/:id/payments` | Sale receipt history | Authenticated |
 | PUT/PATCH `/api/sales/:id` | Update sale | Owner/manager/staff |
 | POST/PATCH `/api/sales/:id/cancel`; DELETE `/api/sales/:id` | Cancel/reverse sale; DELETE is an alias, not physical deletion | Owner/manager/staff |
-| GET/POST `/api/purchases` | List/create purchases | Creation: owner/manager/accountant |
+| GET/POST `/api/purchases` | List/create purchases. `hasBalance=true` lists completed bills still to pay | Creation: owner/manager/accountant |
 | GET `/api/purchases/next-bill-number` | Preview next bill number | Authenticated |
 | GET `/api/purchases/:id` and `/payments` | Purchase detail/payment history | Authenticated |
 | PUT/PATCH `/api/purchases/:id` | Update purchase | Owner/manager/accountant |
@@ -78,14 +78,14 @@ All IDs are MongoDB ObjectId strings. List responses are paginated where applica
 | GET/POST `/api/expenses` | List/create expenses | Mutations: finance writers |
 | GET `/api/expenses/category-summary` | Expense totals by category | Authenticated |
 | GET/PUT/PATCH/DELETE `/api/expenses/:id` | Read/update/remove expense | Mutations: finance writers |
-| GET `/api/reports/dashboard` | Dashboard totals | Authenticated |
-| GET `/api/reports/gstr1`, `/gstr3b` | GST report preparation | Authenticated |
-| GET `/api/reports/stock` | Current stock and valuation snapshot | Authenticated |
-| GET `/api/reports/profit-loss` | P&L summary | Authenticated |
+| GET `/api/reports/dashboard` | Dashboard totals, with `todaySalesCount` and `todayPurchasesCount` | Authenticated |
+| GET `/api/reports/gstr1`, `/gstr3b` | GST report preparation | Owner/manager/accountant |
+| GET `/api/reports/stock` | Current stock and valuation snapshot | Owner/manager/accountant |
+| GET `/api/reports/profit-loss` | P&L summary | Owner/manager/accountant |
 | GET `/api/reports/cashbook` | Recorded receipts, payments, expenses | Owner/manager/accountant |
-| GET `/api/reports/sales-purchases` | Date-ranged completed-document totals, top customers/suppliers and items | Authenticated roles |
-| GET `/api/reports/daybook` | Chronological register of invoices, bills, and finance events | Authenticated roles |
-| GET `/api/reports/stock-movements` | Completed sale/purchase stock movements; supports date range and search | Authenticated roles |
+| GET `/api/reports/sales-purchases` | Date-ranged completed-document totals, top customers/suppliers and items | Owner/manager/accountant |
+| GET `/api/reports/daybook` | Chronological register of invoices, bills, and finance events | Owner/manager/accountant |
+| GET `/api/reports/stock-movements` | Completed sale/purchase stock movements; supports date range and search | Owner/manager/accountant |
 | GET/POST `/api/users` | List/create staff users | Protected by user route checks |
 | GET/PUT/PATCH/DELETE `/api/users/:id` | Read/update/deactivate user | Protected by user route checks |
 | POST `/api/users/:id/reset-password` | Reset a user's password | Protected by user route checks |
@@ -112,15 +112,24 @@ This is an operational movement report, not a bank reconciliation or ledger bala
 
 Both dates are optional. The endpoint returns shop-scoped completed sales and purchases in the selected invoice/bill date range, with document count/value, taxable value, GST, paid and outstanding totals, plus the top 20 parties and items by document value. Cancelled and draft documents are excluded. Item figures sum stored line totals; order-level discounts are not allocated to individual items. Party outstanding is the current balance on selected documents, not a balance as of the historical end date. The report does not create or update records.
 
+## GSTR-1 endpoint
+
+`GET /api/reports/gstr1?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD`
+
+Each invoice has a `rates` array with one entry for each GST rate on it: `gstRate`, `taxableAmount`, `cgstAmount`, `sgstAmount`, and `igstAmount`. They add up to the invoice. `placeOfSupply` is the customer's state, or the shop's own state for a sale over the counter.
+
 ## Day book endpoint
 
 `GET /api/reports/daybook?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD`
 
-Both dates are optional. Returns a chronological, shop-scoped operational register of completed invoices and bills plus recorded receipts, payments, adjustments, and expenses. Summary totals are grouped by event type. Invoice/bill events and their later payments are separate rows, so the event register must not be treated as cash movement or a balanced ledger.
+Both dates are optional. Returns a chronological, shop-scoped operational register of completed invoices and bills plus recorded receipts, payments, adjustments, and expenses. Summary totals are grouped by event type, and expenses carry their `paymentMode`. Invoice/bill events and their later payments are separate rows, so the event register must not be treated as cash movement or a balanced ledger.
 
 ## Query and payload details
 
-- Date-range reports use `startDate` and `endDate` query parameters.
+- Date-range reports use `startDate` and `endDate` query parameters. The end date is included to its last moment, and "today" and "this month" follow the date in India (Asia/Kolkata), wherever the server runs.
+- PUT and PATCH change only the fields that are sent. Fields left out keep their value; send an empty string or `null` to clear an optional one.
+- JSON bodies are limited to 5 MB, and `/api/backup/import` to 50 MB. Larger ones get 413 `PAYLOAD_TOO_LARGE`.
+- Saves that touch the same record at the same moment are retried by the API. If that keeps failing, it answers 409 `WRITE_CONFLICT` and nothing is saved.
 - Pagination supports `page`, `limit` (maximum 200), and search/status filters defined by each route's Zod schema.
 - Request field names and constraints are authoritative in `packages/backend/src/validations` and route handlers. Zod rejects invalid input before service execution.
 - Financial mutations use database transactions where supported. Use cancellation/reversal routes for sales/purchases rather than treating delete as a general audit-safe cancellation.
@@ -144,7 +153,7 @@ Sales and purchase orders use `DRAFT`, `CONFIRMED`, `PARTIALLY_FULFILLED`, `FULF
 - App backup source now remaps fulfillment document and order-line IDs on restore. Sessions are intentionally excluded.
 - Saved-customer labels in daybook and stock movements were corrected and covered by workflow assertions.
 - `/api/reports/stock` accepts optional `startDate`/`endDate` and returns reconstructed `openingStock`, `stockIn`, `stockOut`, and `closingStock`, subject to its documented limitation for unrecorded manual adjustments/transfers/returns.
-- `/api/reports/dashboard` returns a `revenueSeries` reconciled to the selected period's completed sales.
+- `/api/reports/dashboard` returns a `revenueSeries` reconciled to the selected period's completed sales. Each entry has its `date` (YYYY-MM-DD). Sales staff can call this endpoint for their dashboard, and the response includes profit figures that the web app does not show them.
 
 GET /api/reports/stock-movements?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD&search=term
 

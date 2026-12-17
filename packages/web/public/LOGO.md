@@ -1,13 +1,9 @@
 # Adding your shop logo
 
-1. Copy a PNG or JPEG logo (under 3 MB) into this folder as `logo.png` or `logo.jpg`.
-2. Open **Settings → Shop Details** in the application.
-3. Set **Logo URL** to `/logo.png` (or `/logo.jpg`) and save.
-4. The logo appears in the application header and generated PDF invoices. Invalid images fall back to the lightning icon/monogram.
-5. When running Docker, rebuild the frontend after adding or replacing the file:
+1. Open **Settings → Shop Details**.
+2. Next to **Logo**, press **Choose a picture** and pick a PNG or JPEG from this device. It is shrunk to fit by itself.
+3. Press **Save changes**.
 
-```powershell
-docker compose up -d --build frontend
-```
+The logo is printed on invoices, receipts and statements. Without one, the lightning mark in `bill-logo.jpg` is used.
 
-For a production deployment, include the image in source control or copy it to a persistent public URL. PNG is recommended for transparent backgrounds; PDF generation supports PNG and JPEG, not SVG.
+The payment QR code is added the same way under **Settings → Tax & Invoice**.

@@ -1,95 +1,54 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, Box, CalendarRange, CircleDollarSign, Download, FileBarChart, FileSpreadsheet, FileText, Landmark, PackageSearch, ReceiptIndianRupee, TrendingUp, WalletCards } from 'lucide-react';
-import { PageHeader, QueryError, SearchInput } from '@/components/shared';
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, Select, Skeleton, StatCard, Table, Tabs, type TableColumn } from '@/components/ui';
-import { asRows, reportService } from '@/lib/services';
-import { asNumber, downloadBlob, formatCurrency, formatDate, formatNumber, getId, toDateInput, titleCase } from '@/lib/utils';
-import { useDebouncedValue } from '@/lib/hooks';
-import type { GstReportRow, StockReportRow } from '@/lib/types';
-import { downloadTablePdf } from '@/lib/pdf';
-import { useStore } from '@/lib/store';
-import { getErrorMessage } from '@/lib/errors';
+import { useQueryClient } from '@tanstack/react-query';
+import { Gstr1Report, Gstr3bReport, type ReportProps } from '@/components/report-gst';
+import { OverviewReport, ProfitReport } from '@/components/report-profit';
+import { StockReport } from '@/components/report-stock';
+import { NotYourRole, PageHeader } from '@/components/shared';
+import { Card, Tabs } from '@/components/ui';
+import { useUrlState } from '@/lib/hooks';
+import { periodFor } from '@/lib/period';
+import { useCan } from '@/lib/permissions';
+import { REPORTS, type ReportName } from '@/lib/reports';
 
-function csv(filename: string, headers: string[], rows: Array<Array<string | number | undefined>>) {
-  const escape = (value: string | number | undefined) => `"${String(value ?? '').replace(/"/g, '""')}"`;
-  downloadBlob(new Blob([`\uFEFF${[headers, ...rows].map((row) => row.map(escape).join(',')).join('\n')}`], { type: 'text/csv;charset=utf-8' }), filename);
-}
-function monthStart() { const now = new Date(); return toDateInput(new Date(now.getFullYear(), now.getMonth(), 1)); }
+const TABS: Array<{ value: ReportName; label: string; Report: (props: ReportProps) => JSX.Element }> = [
+  { value: 'overview', label: 'Overview', Report: OverviewReport },
+  { value: 'gstr1', label: 'GSTR-1', Report: Gstr1Report },
+  { value: 'gstr3b', label: 'GSTR-3B', Report: Gstr3bReport },
+  { value: 'stock', label: 'Stock', Report: StockReport },
+  { value: 'profit', label: 'Profit & Loss', Report: ProfitReport },
+];
+
 export default function ReportsPage() {
-  const [tab, setTab] = useState('dashboard'), [from, setFrom] = useState(monthStart()), [to, setTo] = useState(toDateInput()), [stockSearch, setStockSearch] = useState('');
-  const [pdfBusy, setPdfBusy] = useState(false);
+  const can = useCan();
   const queryClient = useQueryClient();
-  const { shop, notify } = useStore();
-  const debouncedStock = useDebouncedValue(stockSearch), params = { from, to };
-  const dashboard = useQuery({ queryKey: ['reports', 'dashboard', params], queryFn: () => reportService.dashboard(params), enabled: tab === 'dashboard' });
-  const gstr1 = useQuery({ queryKey: ['reports', 'gstr1', params], queryFn: () => reportService.gstr1(params), enabled: tab === 'gstr1' });
-  const gstr3b = useQuery({ queryKey: ['reports', 'gstr3b', params], queryFn: () => reportService.gstr3b(params), enabled: tab === 'gstr3b' });
-  const stock = useQuery({ queryKey: ['reports', 'stock', params], queryFn: () => reportService.stock(params), enabled: tab === 'stock' });
-  const profit = useQuery({ queryKey: ['reports', 'profit-loss', params], queryFn: () => reportService.profitLoss(params), enabled: tab === 'profit' });
-  const prefetchReport = (value: string) => {
-    const queries: Partial<Record<string, () => Promise<unknown>>> = {
-      dashboard: () => reportService.dashboard(params),
-      gstr1: () => reportService.gstr1(params),
-      gstr3b: () => reportService.gstr3b(params),
-      stock: () => reportService.stock(params),
-      profit: () => reportService.profitLoss(params),
-    };
-    const queryFn = queries[value];
-    if (queryFn) void queryClient.prefetchQuery({ queryKey: ['reports', value === 'profit' ? 'profit-loss' : value, params], queryFn });
-  };
-  const gstr1Rows = asRows(gstr1.data), stockSourceRows = asRows(stock.data);
-  const stockNeedle = debouncedStock.trim().toLocaleLowerCase();
-  const numericStockNeedle = stockNeedle && /^\d+(?:\.\d+)?$/.test(stockNeedle) ? Number(stockNeedle) : null;
-  const stockRows = useMemo(() => stockSourceRows.filter((row: StockReportRow) => !stockNeedle || [row.item?.name, row.item?.sku, row.item?.hsnCode, row.item?.barcode, row.item?.brand, row.item?.category, row.item?.description].some((value) => String(value || '').toLocaleLowerCase().includes(stockNeedle)) || (numericStockNeedle !== null && [row.closingStock, row.stockIn, row.stockOut, row.stockValue, row.openingStock].some((value) => Number(value) === numericStockNeedle))), [stockSourceRows, stockNeedle, numericStockNeedle]);
-  const exportCurrentPdf = async () => {
-    let title = 'Business report', headers = ['Particular', 'Value'], rows: Array<Array<string | number | undefined>> = [];
-    if (tab === 'dashboard' && dashboard.data) { title = 'Business dashboard report'; rows = [['Revenue', formatCurrency(dashboard.data.monthlyRevenue)], ['Gross profit', formatCurrency(dashboard.data.monthlyProfit)], ['Operating expenses', formatCurrency(dashboard.data.expenses)], ['Receivables', formatCurrency(dashboard.data.totalReceivables)]]; }
-    else if (tab === 'gstr1') { title = 'GSTR-1 outward supplies'; headers = ['GSTIN', 'Party', 'Invoice', 'Date', 'Place of supply', 'GST rate', 'Taxable', 'CGST', 'SGST', 'IGST', 'Invoice value']; rows = gstr1Rows.map((row) => [row.gstin || 'Unregistered', row.partyName, row.invoiceNumber, toDateInput(row.invoiceDate), row.placeOfSupply, `${formatNumber(row.gstRate)}%`, formatCurrency(row.taxableAmount), formatCurrency(row.cgst), formatCurrency(row.sgst), formatCurrency(row.igst), formatCurrency(row.invoiceValue)]); }
-    else if (tab === 'gstr3b' && gstr3b.data) { title = 'GSTR-3B tax summary'; rows = [['Outward taxable', formatCurrency(gstr3b.data.outwardTaxable)], ['Outward tax', formatCurrency(gstr3b.data.outwardTax)], ['CGST', formatCurrency(gstr3b.data.cgst)], ['SGST', formatCurrency(gstr3b.data.sgst)], ['IGST', formatCurrency(gstr3b.data.igst)], ['Input tax credit', formatCurrency(gstr3b.data.inputTaxCredit)], ['Net tax payable', formatCurrency(gstr3b.data.netTaxPayable)]]; }
-    else if (tab === 'stock') { title = 'Stock movement report'; headers = ['SKU', 'Item', 'Opening', 'Stock in', 'Stock out', 'Closing', 'Unit', 'Stock value']; rows = stockRows.map((row) => [row.item?.sku, row.item?.name, formatNumber(row.openingStock), formatNumber(row.stockIn), formatNumber(row.stockOut), formatNumber(row.closingStock), row.item?.unit, formatCurrency(row.stockValue)]); }
-    else if (tab === 'profit' && profit.data) { title = 'Profit and loss statement'; rows = [['Revenue', formatCurrency(profit.data.revenue)], ['Cost of goods sold', formatCurrency(profit.data.costOfGoodsSold)], ['Gross profit', formatCurrency(profit.data.grossProfit)], ['Operating expenses', formatCurrency(profit.data.expenses)], ['Other income', formatCurrency(profit.data.otherIncome)], ['Net profit', formatCurrency(profit.data.netProfit)], ...(profit.data.expenseBreakdown || []).map((entry) => [`Expense: ${titleCase(entry.category)}`, formatCurrency(entry.amount)])]; }
-    else { notify({ title: 'Report is still loading', message: 'Wait for the selected report data to load, then export the PDF.', type: 'info' }); return; }
-    setPdfBusy(true);
-    try { await downloadTablePdf({ title, subtitle: `${formatDate(from)} - ${formatDate(to)}`, shop, headers, rows, filename: `${tab}-${from}-${to}` }); }
-    catch (error) { notify({ title: 'Report PDF export failed', message: getErrorMessage(error), type: 'error' }); }
-    finally { setPdfBusy(false); }
-  };
-  const gstColumns: TableColumn<GstReportRow>[] = [
-    { key: 'gstin', header: 'GSTIN / party', cell: (row) => <div><p className="font-mono text-[10px]">{row.gstin || 'B2C / Unregistered'}</p><p className="mt-1 text-xs font-medium">{row.partyName}</p></div> },
-    { key: 'invoice', header: 'Invoice', cell: (row) => <div><p className="font-mono text-xs font-semibold text-light-primary dark:text-dark-primary">{row.invoiceNumber}</p><p className="mt-1 text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{formatDate(row.invoiceDate)}</p></div> },
-    { key: 'pos', header: 'Place of supply', cell: (row) => row.placeOfSupply || '—' },
-    { key: 'rate', header: 'GST rate', headerClassName: 'text-right', className: 'text-right font-mono', cell: (row) => `${formatNumber(row.gstRate)}%` },
-    { key: 'taxable', header: 'Taxable', headerClassName: 'text-right', className: 'text-right font-mono', cell: (row) => formatCurrency(row.taxableAmount) },
-    { key: 'cgst', header: 'CGST', headerClassName: 'text-right', className: 'text-right font-mono', cell: (row) => formatCurrency(row.cgst) },
-    { key: 'sgst', header: 'SGST', headerClassName: 'text-right', className: 'text-right font-mono', cell: (row) => formatCurrency(row.sgst) },
-    { key: 'igst', header: 'IGST', headerClassName: 'text-right', className: 'text-right font-mono', cell: (row) => formatCurrency(row.igst) },
-    { key: 'total', header: 'Invoice value', headerClassName: 'text-right', className: 'text-right font-mono font-bold', cell: (row) => formatCurrency(row.invoiceValue) },
-  ];
-  const stockColumns: TableColumn<StockReportRow>[] = [
-    { key: 'item', header: 'Item', cell: (row) => <div><p className="font-semibold">{row.item?.name || 'Unknown item'}</p><p className="mt-1 font-mono text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{row.item?.sku || row.item?.hsnCode || 'No SKU'}</p></div> },
-    { key: 'opening', header: 'Opening', headerClassName: 'text-right', className: 'text-right font-mono', cell: (row) => formatNumber(row.openingStock) },
-    { key: 'in', header: 'Stock in', headerClassName: 'text-right', className: 'text-right font-mono text-success', cell: (row) => `+ ${formatNumber(row.stockIn)}` },
-    { key: 'out', header: 'Stock out', headerClassName: 'text-right', className: 'text-right font-mono text-light-error dark:text-dark-error', cell: (row) => `− ${formatNumber(row.stockOut)}` },
-    { key: 'closing', header: 'Closing stock', headerClassName: 'text-right', className: 'text-right', cell: (row) => <p className="font-mono font-bold">{formatNumber(row.closingStock)} <span className="text-[10px] font-normal text-light-on-surface-variant dark:text-dark-on-surface-variant">{row.item?.unit}</span></p> },
-    { key: 'value', header: 'Stock value', headerClassName: 'text-right', className: 'text-right font-mono font-bold', cell: (row) => formatCurrency(row.stockValue) },
-  ];
-  const applyPeriod = (value: string) => {
-    const now = new Date(); let start = new Date(now.getFullYear(), now.getMonth(), 1), end = now;
-    if (value === 'last-month') { start = new Date(now.getFullYear(), now.getMonth() - 1, 1); end = new Date(now.getFullYear(), now.getMonth(), 0); }
-    if (value === 'quarter') start = new Date(now.getFullYear(), now.getMonth() - 2, 1);
-    if (value === 'year') start = new Date(now.getFullYear(), 0, 1);
-    if (value === 'fy') { const fy = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1; start = new Date(fy, 3, 1); }
-    setFrom(toDateInput(start)); setTo(toDateInput(end));
-  };
-  return <><PageHeader eyebrow="Business intelligence" title="Reports & GST" description="Live operational, stock, profitability and statutory reports from your backend data." actions={<Button variant="outline" onClick={() => { const current = tab === 'dashboard' ? dashboard : tab === 'gstr1' ? gstr1 : tab === 'gstr3b' ? gstr3b : tab === 'stock' ? stock : profit; current.refetch(); }}>Refresh data</Button>} />
-    <div className="mb-5 flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between"><Tabs className="w-fit" value={tab} onChange={setTab} onPrefetch={prefetchReport} items={[{ value: 'dashboard', label: 'Dashboard', icon: <BarChart3 className="h-3.5 w-3.5" /> }, { value: 'gstr1', label: 'GSTR-1', icon: <FileSpreadsheet className="h-3.5 w-3.5" /> }, { value: 'gstr3b', label: 'GSTR-3B', icon: <Landmark className="h-3.5 w-3.5" /> }, { value: 'stock', label: 'Stock', icon: <Box className="h-3.5 w-3.5" /> }, { value: 'profit', label: 'Profit & Loss', icon: <TrendingUp className="h-3.5 w-3.5" /> }]} /><div className="flex flex-col gap-2 sm:flex-row sm:items-end"><Card className="flex flex-col gap-2 p-2 sm:flex-row sm:items-end"><Select value="" onChange={(event) => applyPeriod(event.target.value)} containerClassName="sm:w-36" options={[{ value: '', label: 'Custom period' }, { value: 'month', label: 'This month' }, { value: 'last-month', label: 'Last month' }, { value: 'quarter', label: 'Last 3 months' }, { value: 'year', label: 'This year' }, { value: 'fy', label: 'Financial year' }]} /><Input type="date" value={from} max={to} onChange={(event) => setFrom(event.target.value)} aria-label="From date" containerClassName="sm:w-36" /><Input type="date" value={to} min={from} max={toDateInput()} onChange={(event) => setTo(event.target.value)} aria-label="To date" containerClassName="sm:w-36" /></Card><Button variant="outline" onClick={exportCurrentPdf} loading={pdfBusy} leftIcon={<FileText className="h-4 w-4" />}>Download PDF</Button></div></div>
-    {tab === 'dashboard' && <section>{dashboard.error ? <Card><QueryError error={dashboard.error} onRetry={() => dashboard.refetch()} /></Card> : <><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><StatCard title="Revenue" value={formatCurrency(dashboard.data?.monthlyRevenue)} icon={<CircleDollarSign className="h-5 w-5" />} loading={dashboard.isLoading} /><StatCard title="Gross profit" value={formatCurrency(dashboard.data?.monthlyProfit)} icon={<TrendingUp className="h-5 w-5" />} accent="green" loading={dashboard.isLoading} /><StatCard title="Operating expenses" value={formatCurrency(dashboard.data?.expenses)} icon={<ReceiptIndianRupee className="h-5 w-5" />} accent="red" loading={dashboard.isLoading} /><StatCard title="Receivables" value={formatCurrency(dashboard.data?.totalReceivables)} icon={<WalletCards className="h-5 w-5" />} accent="blue" loading={dashboard.isLoading} /></div><Card className="mt-5"><CardHeader><div><CardTitle className="font-headline text-lg font-bold tracking-tight">Performance overview</CardTitle><p className="mt-1 text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">{formatDate(from)} – {formatDate(to)}</p></div><Badge variant="primary">Live API data</Badge></CardHeader><CardContent>{dashboard.isLoading ? <Skeleton className="h-64 w-full" /> : dashboard.data?.revenueSeries?.length ? <div className="flex h-72 items-end gap-3 overflow-x-auto pb-6">{dashboard.data.revenueSeries.map((row, index) => { const max = Math.max(...dashboard.data!.revenueSeries!.map((item) => item.revenue), 1); return <div key={`${row.label}-${index}`} className="group flex h-full min-w-14 flex-1 flex-col items-center justify-end gap-2"><div className="relative flex h-full w-full max-w-16 items-end justify-center gap-1"><div className="w-1/2 rounded-t-md bg-light-primary dark:bg-dark-primary transition group-hover:brightness-110" style={{ height: `${Math.max(2, row.revenue / max * 100)}%` }} title={`Revenue ${formatCurrency(row.revenue)}`} /><div className="w-1/2 rounded-t-md bg-emerald-500/65" style={{ height: `${Math.max(1, (row.profit || 0) / max * 100)}%` }} title={`Profit ${formatCurrency(row.profit)}`} /></div><span className="whitespace-nowrap text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{row.label}</span></div>; })}</div> : <EmptyState compact title="No performance data in this period" description="Choose another date range or record completed sales to populate this report." />}</CardContent></Card></>}</section>}
-    {tab === 'gstr1' && <Card className="overflow-hidden"><CardHeader><div><CardTitle className="font-headline text-lg font-bold tracking-tight">GSTR-1 outward supplies</CardTitle><p className="mt-1 text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">Invoice-wise taxable value and tax amounts for the selected return period</p></div><Button size="sm" variant="outline" disabled={!gstr1Rows.length} onClick={() => csv(`GSTR-1-${from}-${to}.csv`, ['GSTIN', 'Party Name', 'Invoice Number', 'Invoice Date', 'Place of Supply', 'GST Rate', 'Taxable Amount', 'CGST', 'SGST', 'IGST', 'Invoice Value'], gstr1Rows.map((row) => [row.gstin, row.partyName, row.invoiceNumber, toDateInput(row.invoiceDate), row.placeOfSupply, row.gstRate, row.taxableAmount, row.cgst, row.sgst, row.igst, row.invoiceValue]))} leftIcon={<Download className="h-3.5 w-3.5" />}>Export CSV</Button></CardHeader>{gstr1.error ? <QueryError error={gstr1.error} onRetry={() => gstr1.refetch()} /> : <Table columns={gstColumns} data={gstr1Rows} keyExtractor={(row, ) => `${row.invoiceNumber}-${row.gstRate}`} loading={gstr1.isLoading} minWidth={1200} empty={<EmptyState compact icon={<FileSpreadsheet className="h-6 w-6" />} title="No outward supplies" description="Completed invoices in the selected period will appear here." />} />}</Card>}
-    {tab === 'gstr3b' && <section>{gstr3b.error ? <Card><QueryError error={gstr3b.error} onRetry={() => gstr3b.refetch()} /></Card> : <><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><StatCard title="Outward taxable" value={formatCurrency(gstr3b.data?.outwardTaxable)} icon={<TrendingUp className="h-5 w-5" />} loading={gstr3b.isLoading} /><StatCard title="Output tax" value={formatCurrency(gstr3b.data?.outwardTax)} icon={<Landmark className="h-5 w-5" />} accent="blue" loading={gstr3b.isLoading} /><StatCard title="Eligible input credit" value={formatCurrency(gstr3b.data?.inputTaxCredit)} icon={<ReceiptIndianRupee className="h-5 w-5" />} accent="green" loading={gstr3b.isLoading} /><StatCard title="Net tax payable" value={formatCurrency(gstr3b.data?.netTaxPayable)} icon={<CircleDollarSign className="h-5 w-5" />} accent="red" loading={gstr3b.isLoading} /></div><div className="mt-5 grid gap-5 lg:grid-cols-2"><Card><CardHeader><CardTitle className="font-headline text-lg font-bold tracking-tight">Tax summary</CardTitle></CardHeader><CardContent className="space-y-4">{[['CGST', gstr3b.data?.cgst], ['SGST', gstr3b.data?.sgst], ['IGST', gstr3b.data?.igst], ['Inward taxable purchases', gstr3b.data?.inwardTaxable]].map(([label, value]) => <div key={String(label)} className="flex items-center justify-between border-b border-light-on-surface/10 dark:border-dark-on-surface/10 pb-3 text-sm last:border-0"><span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">{label}</span><span className="font-mono font-bold">{formatCurrency(asNumber(value))}</span></div>)}</CardContent></Card><Card><CardHeader><CardTitle className="font-headline text-lg font-bold tracking-tight">Return checklist</CardTitle><Badge variant="warning">Review before filing</Badge></CardHeader><CardContent className="space-y-3 text-xs leading-5 text-light-on-surface-variant dark:text-dark-on-surface-variant"><p>✓ Reconcile outward invoices with GSTR-1 for {formatDate(from)} – {formatDate(to)}.</p><p>✓ Verify input tax credit against supplier invoices and eligible purchase records.</p><p>✓ Confirm reverse-charge, exempt and non-GST supplies separately in the GST portal where applicable.</p><Button className="mt-3" variant="outline" size="sm" onClick={() => csv(`GSTR-3B-${from}-${to}.csv`, ['Particular', 'Amount'], [['Outward taxable', gstr3b.data?.outwardTaxable], ['Outward tax', gstr3b.data?.outwardTax], ['CGST', gstr3b.data?.cgst], ['SGST', gstr3b.data?.sgst], ['IGST', gstr3b.data?.igst], ['Input tax credit', gstr3b.data?.inputTaxCredit], ['Net tax payable', gstr3b.data?.netTaxPayable]])} leftIcon={<Download className="h-3.5 w-3.5" />}>Export summary</Button></CardContent></Card></div></>}</section>}
-    {tab === 'stock' && <Card className="overflow-hidden"><CardHeader><SearchInput value={stockSearch} onChange={setStockSearch} placeholder="Search stock report…" className="sm:w-72" /><Button size="sm" variant="outline" disabled={!stockRows.length} onClick={() => csv(`stock-${from}-${to}.csv`, ['SKU', 'Item', 'Opening', 'Stock In', 'Stock Out', 'Closing', 'Unit', 'Stock Value'], stockRows.map((row) => [row.item?.sku, row.item?.name, row.openingStock, row.stockIn, row.stockOut, row.closingStock, row.item?.unit, row.stockValue]))} leftIcon={<Download className="h-3.5 w-3.5" />}>Export CSV</Button></CardHeader>{stock.error ? <QueryError error={stock.error} onRetry={() => stock.refetch()} /> : <Table columns={stockColumns} data={stockRows} keyExtractor={(row) => getId(row.item)} loading={stock.isLoading} minWidth={850} empty={<EmptyState compact icon={<PackageSearch className="h-6 w-6" />} title="No stock movements" description="Inventory movement for the selected period will appear here." />} />}</Card>}
-    {tab === 'profit' && <section>{profit.error ? <Card><QueryError error={profit.error} onRetry={() => profit.refetch()} /></Card> : <><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><StatCard title="Net revenue" value={formatCurrency(profit.data?.revenue)} icon={<CircleDollarSign className="h-5 w-5" />} loading={profit.isLoading} /><StatCard title="Cost of goods sold" value={formatCurrency(profit.data?.costOfGoodsSold)} icon={<Box className="h-5 w-5" />} accent="red" loading={profit.isLoading} /><StatCard title="Gross profit" value={formatCurrency(profit.data?.grossProfit)} icon={<TrendingUp className="h-5 w-5" />} accent="green" loading={profit.isLoading} /><StatCard title="Net profit" value={formatCurrency(profit.data?.netProfit)} icon={<WalletCards className="h-5 w-5" />} accent={asNumber(profit.data?.netProfit) >= 0 ? 'green' : 'red'} loading={profit.isLoading} trendLabel={profit.data?.revenue ? `${((profit.data.netProfit / profit.data.revenue) * 100).toFixed(1)}% net margin` : 'No revenue in period'} /></div><div className="mt-5 grid gap-5 lg:grid-cols-[1fr_1.2fr]"><Card><CardHeader><CardTitle className="font-headline text-lg font-bold tracking-tight">Profit & loss statement</CardTitle><Button size="sm" variant="ghost" onClick={() => csv(`profit-loss-${from}-${to}.csv`, ['Particular', 'Amount'], [['Revenue', profit.data?.revenue], ['Cost of goods sold', profit.data?.costOfGoodsSold], ['Gross profit', profit.data?.grossProfit], ['Operating expenses', profit.data?.expenses], ['Other income', profit.data?.otherIncome], ['Net profit', profit.data?.netProfit]])}><Download className="h-4 w-4" /></Button></CardHeader><CardContent className="space-y-3 text-sm">{[['Revenue', profit.data?.revenue], ['Less: Cost of goods sold', -(profit.data?.costOfGoodsSold || 0)], ['Gross profit', profit.data?.grossProfit], ['Less: Operating expenses', -(profit.data?.expenses || 0)], ['Add: Other income', profit.data?.otherIncome], ['Net profit', profit.data?.netProfit]].map(([label, amount], index) => <div key={String(label)} className={`flex justify-between py-2 ${index === 2 || index === 5 ? 'border-y border-light-on-surface/10 dark:border-dark-on-surface/10 font-bold' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'}`}><span>{label}</span><span className="font-mono text-light-on-surface dark:text-dark-on-surface">{formatCurrency(asNumber(amount))}</span></div>)}</CardContent></Card><Card><CardHeader><CardTitle className="font-headline text-lg font-bold tracking-tight">Expense breakdown</CardTitle><Badge>{formatCurrency(profit.data?.expenses)}</Badge></CardHeader><CardContent>{profit.data?.expenseBreakdown?.length ? <div className="space-y-4">{profit.data.expenseBreakdown.map((row) => { const percent = profit.data!.expenses ? row.amount / profit.data!.expenses * 100 : 0; return <div key={row.category}><div className="mb-1.5 flex justify-between text-xs"><span>{titleCase(row.category)}</span><span className="font-mono font-semibold">{formatCurrency(row.amount)} · {percent.toFixed(1)}%</span></div><div className="h-2 overflow-hidden rounded-full bg-light-surface-container-low/50 dark:bg-dark-surface-container-low/50"><div className="h-full rounded-full bg-light-primary dark:bg-dark-primary" style={{ width: `${percent}%` }} /></div></div>; })}</div> : <EmptyState compact title="No expense breakdown" description="Categorised expenses in this period will appear here." />}</CardContent></Card></div></>}</section>}
-  </>;
+  const [{ tab, from, to }, setState] = useUrlState({ tab: 'overview', ...periodFor('month') });
+  const period = { from, to };
+  const { value, Report } = TABS.find((option) => option.value === tab) || TABS[0];
+  const header = <PageHeader title="Reports & GST" description="Sales, tax, stock and profit for any dates." />;
+  // The overview shares its figures with everybody's dashboard, so the API does not refuse it.
+  if (!can.finance) {
+    return (
+      <>
+        {header}
+        <Card>
+          <NotYourRole />
+        </Card>
+      </>
+    );
+  }
+  return (
+    <>
+      {header}
+      <Tabs
+        label="Report"
+        className="mb-5"
+        items={TABS}
+        value={value}
+        onChange={(next) => setState({ tab: next })}
+        onPrefetch={(next) => void queryClient.prefetchQuery(REPORTS[next as ReportName](period) as Parameters<typeof queryClient.prefetchQuery>[0])}
+      />
+      <Report period={period} onPeriod={setState} />
+    </>
+  );
 }

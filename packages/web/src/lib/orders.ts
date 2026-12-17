@@ -10,6 +10,9 @@ export interface BusinessOrderLine {
   itemId?: string | null;
   itemName: string;
   name?: string;
+  description?: string | null;
+  isCustom?: boolean;
+  purchasePrice?: number;
   hsnCode?: string | null;
   unit: string;
   quantity: number;
@@ -28,6 +31,8 @@ export interface BusinessOrder {
   sequence: number;
   orderDate: string;
   expectedDate?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
   status: BusinessOrderStatus;
   gstType: GstType;
   customerId?: string | null;
@@ -71,11 +76,11 @@ export interface OrderPayload {
   customerId?: string | null;
   supplierId?: string;
   orderDate: string;
-  expectedDate?: string;
+  expectedDate?: string | null;
   status?: 'DRAFT' | 'CONFIRMED' | 'CANCELLED';
   gstType: GstType;
   discount: number;
-  notes?: string;
+  notes?: string | null;
   items: OrderLinePayload[];
 }
 
@@ -100,8 +105,9 @@ const normalizeOrder = (value: Raw): BusinessOrder => ({
 const payloadFor = (payload: Partial<OrderPayload>) => ({
   ...payload,
   gstType: payload.gstType === 'INTRA_STATE' ? 'INTRA' : payload.gstType === 'INTER_STATE' ? 'INTER' : payload.gstType,
-  expectedDate: payload.expectedDate || undefined,
-  notes: payload.notes || undefined,
+  // An emptied field is sent as null, which clears it. A field left out of the payload stays as it is.
+  expectedDate: payload.expectedDate === undefined ? undefined : payload.expectedDate || null,
+  notes: payload.notes === undefined ? undefined : payload.notes || null,
 });
 const paramsFor = (params: ListParams = {}) => {
   const output: ListParams = { ...params };
@@ -109,6 +115,19 @@ const paramsFor = (params: ListParams = {}) => {
   if (output.to !== undefined) { output.endDate = output.to; delete output.to; }
   return output;
 };
+
+/**
+ * Names one attempt to deliver an order. Sending the same id again returns the first result instead of
+ * delivering twice, so it is made once per dialog. randomUUID is missing on plain http addresses.
+ */
+export function deliveryId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 export const orderService = {
   list: async (mode: OrderMode, params: ListParams = {}): Promise<Paginated<BusinessOrder>> => {

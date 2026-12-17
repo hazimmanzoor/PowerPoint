@@ -25,6 +25,7 @@ purchaseRouter.get("/", validate({ query: purchaseQuerySchema }), asyncHandler(a
     ...(query.paymentStatus ? { paymentStatus: query.paymentStatus } : {}),
     ...(query.paymentType ? { paymentType: query.paymentType } : {}),
     ...(query.gstType ? { gstType: query.gstType } : {}),
+    ...(query.hasBalance ? { status: "COMPLETED" as const, balanceAmount: { gt: 0 } } : {}),
     ...(dateRange(query.startDate, query.endDate) ? { billDate: dateRange(query.startDate, query.endDate) } : {}),
     ...(query.search ? { AND: searchTokens(query.search).map((token) => ({ OR: [
       insensitiveContains("billNumber", token), insensitiveContains("supplierBillNumber", token), insensitiveContains("notes", token),
@@ -34,7 +35,7 @@ purchaseRouter.get("/", validate({ query: purchaseQuerySchema }), asyncHandler(a
     ] })) as Prisma.PurchaseWhereInput[] } : {}),
   };
   const [items, total] = await Promise.all([
-    prisma.purchase.findMany({ where, include: purchaseInclude, orderBy: { billDate: query.sortOrder }, skip: (query.page - 1) * query.limit, take: query.limit }),
+    prisma.purchase.findMany({ where, include: purchaseInclude, orderBy: [{ billDate: query.sortOrder }, { billSequence: query.sortOrder }], skip: (query.page - 1) * query.limit, take: query.limit }),
     prisma.purchase.count({ where }),
   ]);
   sendSuccess(res, paginated(items, total, query.page, query.limit));

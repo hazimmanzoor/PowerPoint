@@ -3,29 +3,6 @@
 import { BrowserMultiFormatReader } from '@zxing/browser';
 import { BarcodeFormat, DecodeHintType, NotFoundException } from '@zxing/library';
 
-let audioContext: AudioContext | null = null;
-
-/** Resume audio from the user's camera-button gesture, for reliable iOS beeps. */
-export function prepareBarcodeAudio() {
-  if (typeof window === 'undefined') return;
-  const AudioContextConstructor = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioContextConstructor) return;
-  audioContext ??= new AudioContextConstructor();
-  if (audioContext.state === 'suspended') void audioContext.resume().catch(() => undefined);
-}
-
-export function playBarcodeBeep() {
-  if (!audioContext || audioContext.state !== 'running') return;
-  const oscillator = audioContext.createOscillator();
-  const gain = audioContext.createGain();
-  oscillator.type = 'sine'; oscillator.frequency.value = 1046;
-  gain.gain.setValueAtTime(0.0001, audioContext.currentTime);
-  gain.gain.exponentialRampToValueAtTime(0.12, audioContext.currentTime + 0.01);
-  gain.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + 0.12);
-  oscillator.connect(gain); gain.connect(audioContext.destination);
-  oscillator.start(); oscillator.stop(audioContext.currentTime + 0.13);
-}
-
 /** Starts a camera scanner that supports common 1D retail and 2D barcodes across modern browsers. */
 export async function startBarcodeCameraScan(
   video: HTMLVideoElement,

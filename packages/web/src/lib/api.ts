@@ -2,8 +2,13 @@ import axios, { AxiosError, AxiosResponse, InternalAxiosRequestConfig } from 'ax
 import { useStore } from './store';
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || (process.env.NODE_ENV === 'production' ? '/api' : 'http://localhost:4000/api');
+/** Pages that open without signing in. A refused request there must not send the visitor to the sign-in page. */
+const PUBLIC_PAGE = /^\/(?:login|register|forgot-password|reset-password|offline)?\/?$/;
 let csrfToken: string | null = null;
+let signingOut = false;
 export function setCsrfToken(value: string | null) { csrfToken = value; }
+/** Requests still running during a sign-out are refused too. They must not be reported as an expired session. */
+export function setSigningOut(value: boolean) { signingOut = value; }
 function getClientDeviceId() {
   try {
     const key = 'power-point-client-device-id';
@@ -40,12 +45,11 @@ api.interceptors.response.use((response: AxiosResponse) => {
   }
   return response;
 }, (error: AxiosError) => {
-  if (typeof window !== 'undefined' && error.response?.status === 401) {
+  if (typeof window !== 'undefined' && error.response?.status === 401 && !signingOut && !PUBLIC_PAGE.test(window.location.pathname)) {
     const path = window.location.pathname + window.location.search;
-    const isAuthPage = /^\/(login|register)/.test(window.location.pathname);
     setCsrfToken(null);
     useStore.getState().logout();
-    if (!isAuthPage) window.location.replace(`/login?session=expired&redirect=${encodeURIComponent(path)}`);
+    window.location.replace(`/login?session=expired&redirect=${encodeURIComponent(path)}`);
   }
   return Promise.reject(error);
 });

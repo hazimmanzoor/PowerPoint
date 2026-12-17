@@ -1,68 +1,175 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import Link from 'next/link';
+import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Box, Camera, Check, Edit3, MoreHorizontal, PackagePlus, Pencil, Plus, ScanBarcode, Trash2, X } from 'lucide-react';
-import { ConfirmDialog, PageHeader, QueryError, SearchInput, StatusBadge } from '@/components/shared';
-import { BulkActionBar, Button, Card, DropdownMenu, EmptyState, FilterPopover, Input, Modal, Pagination, Select, Switch, Table, type TableColumn } from '@/components/ui';
+import { useQuery } from '@tanstack/react-query';
+import { Archive, ArchiveRestore, MoreHorizontal, Package, Pencil, Plus, ScanBarcode, Tag } from 'lucide-react';
+import { QuickEdit } from '@/components/quick-edit';
+import { RecordList, SetActive, useRecordList } from '@/components/record-list';
+import { PageHeader, RecordLink } from '@/components/shared';
+import { Button, ButtonLink, DropdownMenu, FilterPopover, Select, type TableColumn } from '@/components/ui';
+import { useCan } from '@/lib/permissions';
 import { itemService } from '@/lib/services';
-import { asNumber, formatCurrency, formatNumber, getId } from '@/lib/utils';
-import { useDebouncedValue } from '@/lib/hooks';
-import { getErrorMessage } from '@/lib/errors';
-import { useStore } from '@/lib/store';
-import type { Item, Paginated } from '@/lib/types';
-import { playBarcodeBeep, prepareBarcodeAudio, startBarcodeCameraScan } from '@/lib/barcode-scanner';
+import { asNumber, cn, formatCurrency, formatNumber, getId, round } from '@/lib/utils';
+import type { Item, ListParams } from '@/lib/types';
 
-interface InlineValues { purchasePrice: number; sellingPrice: number; stock: number }
+const TABS: Array<{ value: string; label: string; params: ListParams }> = [
+  { value: 'active', label: 'Active', params: { status: 'ACTIVE' } },
+  { value: 'low', label: 'Low stock', params: { status: 'ACTIVE', lowStock: true } },
+  { value: 'out', label: 'Out of stock', params: { status: 'ACTIVE', outOfStock: true } },
+  { value: 'inactive', label: 'Inactive', params: { status: 'INACTIVE' } },
+];
+
+/** "18.5% margin" under a selling price. Below cost it says so instead. */
+function Margin({ item }: { item: Item }) {
+  if (!item.sellingPrice) return null;
+  const margin = round(((item.sellingPrice - item.purchasePrice) / item.sellingPrice) * 100, 1);
+  return margin < 0 ? <span className="block text-xs text-danger">Below cost</span> : <span className="block text-xs text-ink-3">{formatNumber(margin, 1)}% margin</span>;
+}
+function Stock({ item }: { item: Item }) {
+  const warnAt = asNumber(item.minStock);
+  const low = item.stock <= warnAt;
+  return (
+    <>
+      <span className={cn('font-medium', item.stock <= 0 ? 'text-danger' : low && 'text-warning')}>
+        {formatNumber(item.stock)} <span className="font-normal text-ink-3">{item.unit}</span>
+      </span>
+      {item.status === 'ACTIVE' && low && <span className="block text-xs text-ink-3">{item.stock <= 0 ? 'Out of stock' : `Low, warns at ${formatNumber(warnAt)}`}</span>}
+    </>
+  );
+}
+
 export default function ItemsPage() {
-  const router = useRouter(), queryClient = useQueryClient(), { notify, user } = useStore();
-  const [search, setSearch] = useState(''), [status, setStatus] = useState(''), [stockFilter, setStockFilter] = useState(''), [category, setCategory] = useState(''), [page, setPage] = useState(1), [editingId, setEditingId] = useState(''), [inline, setInline] = useState<InlineValues>({ purchasePrice: 0, sellingPrice: 0, stock: 0 }), [stockEditItem, setStockEditItem] = useState<Item | null>(null), [stockOnlyValue, setStockOnlyValue] = useState(0), [deleting, setDeleting] = useState<Item | null>(null), [selectedIds, setSelectedIds] = useState<string[]>([]), [bulkDeleteOpen, setBulkDeleteOpen] = useState(false), [barcodeValue, setBarcodeValue] = useState(''), [cameraOn, setCameraOn] = useState(false), [barcodeBusy, setBarcodeBusy] = useState(false), [scannedItem, setScannedItem] = useState<Item | null>(null), [scannedPrices, setScannedPrices] = useState({ purchasePrice: 0, sellingPrice: 0 });
-  const cameraVideoRef = useRef<HTMLVideoElement>(null);
-  const debounced = useDebouncedValue(search), params = { page, limit: 20, search: debounced || undefined, status: status || undefined, lowStock: stockFilter === 'low' ? true : undefined, outOfStock: stockFilter === 'out' ? true : undefined, category: category || undefined };
-  const query = useQuery({ queryKey: ['items', params], queryFn: () => itemService.list(params), placeholderData: (previous) => previous });
-  const localCategories = useMemo(() => Array.from(new Set((query.data?.items || []).map((item) => typeof item.category === 'string' ? item.category : item.category?.name).filter((value): value is string => !!value))).sort(), [query.data]);
-  const categoriesQuery = useQuery({ queryKey: ['items', 'categories'], queryFn: itemService.categories, staleTime: 60000 });
-  const categories = categoriesQuery.data?.length ? categoriesQuery.data : localCategories;
-  const toggle = useMutation({ mutationFn: (item: Item) => itemService.update(getId(item), { status: item.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE' }), onMutate: async (changed) => { await queryClient.cancelQueries({ queryKey: ['items'] }); const previous = queryClient.getQueriesData<Paginated<Item>>({ queryKey: ['items'] }); queryClient.setQueriesData<Paginated<Item>>({ queryKey: ['items'] }, (old) => old ? { ...old, items: old.items.map((item) => getId(item) === getId(changed) ? { ...item, status: changed.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE' } : item) } : old); return { previous }; }, onError: (error, _, context) => { context?.previous.forEach(([key, data]) => queryClient.setQueryData(key, data)); notify({ title: 'Status update failed', message: getErrorMessage(error), type: 'error' }); }, onSettled: () => queryClient.invalidateQueries({ queryKey: ['items'] }) });
-  const saveInline = useMutation({ mutationFn: (id: string) => itemService.update(id, inline), onSuccess: (item) => { notify({ title: 'Item updated', message: `${item.name} prices and stock were saved.`, type: 'success' }); setEditingId(''); queryClient.invalidateQueries({ queryKey: ['items'] }); }, onError: (error) => notify({ title: 'Inline update failed', message: getErrorMessage(error), type: 'error' }) });
-  const saveStockOnly = useMutation({ mutationFn: () => itemService.update(getId(stockEditItem!), { stock: stockOnlyValue }), onSuccess: (item) => { notify({ title: 'Stock updated', message: `${item.name}: ${formatNumber(item.stock)} ${item.unit} available.`, type: 'success' }); setStockEditItem(null); queryClient.invalidateQueries({ queryKey: ['items'] }); }, onError: (error) => notify({ title: 'Stock update failed', message: getErrorMessage(error), type: 'error' }) });
-  const remove = useMutation({ mutationFn: (id: string) => itemService.remove(id), onSuccess: () => { notify({ title: 'Item deleted', type: 'success' }); setDeleting(null); queryClient.invalidateQueries({ queryKey: ['items'] }); }, onError: (error) => notify({ title: 'Could not delete item', message: getErrorMessage(error, 'Items used in transactions should be made inactive instead.'), type: 'error' }) });
-  const canManage = ['OWNER', 'MANAGER'].includes(user?.role || '');
-  const selectedItems = (query.data?.items || []).filter((item) => selectedIds.includes(getId(item)));
-  const bulkDelete = useMutation({ mutationFn: () => Promise.allSettled(selectedItems.map((item) => itemService.remove(getId(item)))), onSuccess: (results) => { const failed = results.filter((result) => result.status === 'rejected').length; const done = results.length - failed; notify({ title: failed ? 'Some items were not deleted' : 'Items deleted', message: failed ? `${done} deleted, ${failed} failed. Items linked to sales or purchases must be made inactive. ` : `${done} items were removed.`, type: failed ? 'warning' : 'success' }); setSelectedIds([]); setBulkDeleteOpen(false); queryClient.invalidateQueries({ queryKey: ['items'] }); }, onError: (error) => notify({ title: 'Could not delete selected items', message: getErrorMessage(error), type: 'error' }) });
-  const startInline = (item: Item) => { setEditingId(getId(item)); setInline({ purchasePrice: item.purchasePrice, sellingPrice: item.sellingPrice, stock: item.stock }); };
-  const lookupBarcode = async (code: string) => {
-    const value = code.trim(); if (!value) return;
-    setBarcodeBusy(true);
-    try {
-      const result = await itemService.list({ page: 1, limit: 100, search: value });
-      const item = result.items.find((entry) => entry.barcode?.trim().toLowerCase() === value.toLowerCase());
-      if (!item) { notify({ title: 'Barcode not found', message: 'No inventory item has this exact barcode.', type: 'warning' }); return; }
-      playBarcodeBeep();
-      setScannedItem(item); setScannedPrices({ purchasePrice: item.purchasePrice, sellingPrice: item.sellingPrice }); setBarcodeValue('');
-    } catch (error) { notify({ title: 'Barcode lookup failed', message: getErrorMessage(error), type: 'error' }); }
-    finally { setBarcodeBusy(false); }
-  };
-  const lookupBarcodeRef = useRef(lookupBarcode); lookupBarcodeRef.current = lookupBarcode;
-  const saveScannedPrices = useMutation({ mutationFn: () => itemService.update(getId(scannedItem!), scannedPrices), onSuccess: (item) => { notify({ title: 'Item prices updated', message: `${item.name} prices were saved from barcode lookup.`, type: 'success' }); setScannedItem(null); queryClient.invalidateQueries({ queryKey: ['items'] }); }, onError: (error) => notify({ title: 'Price update failed', message: getErrorMessage(error), type: 'error' }) });
-  useEffect(() => {
-    if (!cameraOn) return;
-    let active = true, stop: (() => void) | undefined;
-    const video = cameraVideoRef.current; if (!video) return;
-    void startBarcodeCameraScan(video, (barcode) => { if (!active) return; void lookupBarcodeRef.current(barcode); }).then((stopScanner) => { if (active) stop = stopScanner; else stopScanner(); }).catch((error) => { if (active) { notify({ title: 'Barcode camera unavailable', message: getErrorMessage(error), type: 'warning' }); setCameraOn(false); } });
-    return () => { active = false; stop?.(); video.srcObject = null; };
-  }, [cameraOn, notify]);
+  const router = useRouter();
+  const can = useCan();
+  const [quick, setQuick] = useState<{ open: boolean; item: Item | null }>({ open: false, item: null });
+  const [changing, setChanging] = useState<Item[]>([]);
+  const list = useRecordList<Item, { tab: string; category: string }>({
+    name: 'items',
+    load: itemService.list,
+    filters: { tab: 'active', category: '' },
+    toParams: ({ tab, category }) => ({ ...(TABS.find((option) => option.value === tab) || TABS[0]).params, category: category || undefined }),
+  });
+  const { state, filter } = list;
+  const inactive = state.tab === 'inactive';
+  const categories = useQuery({ queryKey: ['items', 'categories'], queryFn: itemService.categories, staleTime: 60_000 });
+  const edit = (item: Item) => router.push(`/items/${getId(item)}/edit`);
+
   const columns: TableColumn<Item>[] = [
-    { key: 'item', header: 'Item', cell: (item) => <div className="flex items-center gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-light-primary/10 dark:bg-dark-primary/15 text-light-primary dark:text-dark-primary"><Box className="h-4 w-4" /></div><div><button onClick={() => router.push(`/items/${getId(item)}/edit`)} className="max-w-52 truncate text-left font-semibold hover:text-light-primary dark:hover:text-dark-primary">{item.name}</button><p className="mt-1 font-mono text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{item.sku || item.barcode || 'NO SKU'} · HSN {item.hsnCode || '—'}</p></div></div> },
-    { key: 'category', header: 'Brand / category', cell: (item) => <div><p className="text-xs font-medium">{typeof item.brand === 'string' ? item.brand : item.brand?.name || 'No brand'}</p><p className="mt-1 text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{typeof item.category === 'string' ? item.category : item.category?.name || 'Uncategorised'}</p></div> },
-    { key: 'purchase', header: 'Purchase', headerClassName: 'text-right', className: 'text-right', cell: (item) => editingId === getId(item) ? <Input type="number" min="0" step="any" value={inline.purchasePrice} onChange={(event) => setInline({ ...inline, purchasePrice: asNumber(event.target.value) })} className="ml-auto h-8 w-24 px-2 text-right font-mono text-xs" /> : <span className="font-mono text-xs">{formatCurrency(item.purchasePrice)}</span> },
-    { key: 'selling', header: 'Selling', headerClassName: 'text-right', className: 'text-right', cell: (item) => editingId === getId(item) ? <Input type="number" min="0" step="any" value={inline.sellingPrice} onChange={(event) => setInline({ ...inline, sellingPrice: asNumber(event.target.value) })} className="ml-auto h-8 w-24 px-2 text-right font-mono text-xs" /> : <div><p className="font-mono text-xs font-bold">{formatCurrency(item.sellingPrice)}</p><p className={`mt-1 text-[10px] ${item.sellingPrice >= item.purchasePrice ? 'text-success' : 'text-light-error dark:text-dark-error'}`}>{item.sellingPrice ? `${(((item.sellingPrice - item.purchasePrice) / item.sellingPrice) * 100).toFixed(1)}% margin` : '—'}</p></div> },
-    { key: 'gst', header: 'GST', headerClassName: 'text-right', className: 'text-right font-mono text-xs', cell: (item) => `${item.gstRate}%` },
-    { key: 'stock', header: 'Stock', headerClassName: 'text-right', className: 'text-right', cell: (item) => editingId === getId(item) ? <Input type="number" min="0" step="any" value={inline.stock} onChange={(event) => setInline({ ...inline, stock: asNumber(event.target.value) })} className="ml-auto h-8 w-24 px-2 text-right font-mono text-xs" /> : <div><p className={`font-mono text-sm font-bold ${item.stock <= 0 ? 'text-light-error dark:text-dark-error' : item.stock <= (item.minStock ?? item.lowStockThreshold ?? 0) ? 'text-warning' : ''}`}>{formatNumber(item.stock)}</p><p className="mt-1 text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">{item.unit} · min {item.minStock ?? item.lowStockThreshold ?? 0}</p></div> },
-    { key: 'active', header: 'Available', headerClassName: 'text-center', className: 'text-center', cell: (item) => <div className="flex justify-center"><Switch checked={item.status === 'ACTIVE'} onChange={() => toggle.mutate(item)} label={item.status === 'ACTIVE' ? 'Active' : 'Inactive'} disabled={!['OWNER', 'MANAGER'].includes(user?.role || '')} /></div> },
-    { key: 'actions', header: '', cell: (item) => editingId === getId(item) ? <div className="flex gap-1"><Button size="icon" variant="success" className="h-8 w-8" loading={saveInline.isPending} onClick={() => saveInline.mutate(getId(item))} aria-label="Save inline edit"><Check className="h-4 w-4" /></Button><Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => setEditingId('')} aria-label="Cancel inline edit"><X className="h-4 w-4" /></Button></div> : <DropdownMenu trigger={<span className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-light-primary/10 dark:hover:bg-dark-primary/15"><MoreHorizontal className="h-4 w-4" /></span>} items={[{ label: 'Edit stock only', icon: <PackagePlus className="h-4 w-4" />, onClick: () => { setStockEditItem(item); setStockOnlyValue(item.stock); }, hidden: !['OWNER', 'MANAGER'].includes(user?.role || '') }, { label: 'Quick edit prices / stock', icon: <Pencil className="h-4 w-4" />, onClick: () => startInline(item), hidden: !['OWNER', 'MANAGER'].includes(user?.role || '') }, { label: 'Edit all details', icon: <Edit3 className="h-4 w-4" />, onClick: () => router.push(`/items/${getId(item)}/edit`) }, { label: 'Delete item', icon: <Trash2 className="h-4 w-4" />, onClick: () => setDeleting(item), danger: true, hidden: !['OWNER', 'MANAGER'].includes(user?.role || '') }]} /> },
+    {
+      key: 'item',
+      header: 'Item',
+      fill: true,
+      cell: (item) => {
+        const codes = [item.sku, item.hsnCode && `HSN ${item.hsnCode}`, item.brand].filter(Boolean).join(' · ');
+        return can.manage ? (
+          <RecordLink href={`/items/${getId(item)}/edit`} detail={codes}>
+            {item.name}
+          </RecordLink>
+        ) : (
+          <>
+            <p className="truncate font-medium">{item.name}</p>
+            <p className="truncate text-13 text-ink-3">{codes}</p>
+          </>
+        );
+      },
+    },
+    { key: 'category', header: 'Category', hideBelow: 'xl', mobile: 'hidden', cell: (item) => <span className="whitespace-nowrap text-ink-2">{item.category || '—'}</span> },
+    { key: 'purchase', header: 'Purchase', align: 'right', hideBelow: 'lg', mobile: 'hidden', cell: (item) => <span className="text-ink-2">{formatCurrency(item.purchasePrice)}</span> },
+    {
+      key: 'selling',
+      header: 'Selling',
+      align: 'right',
+      mobile: 'value',
+      cell: (item) => (
+        <>
+          <span className="font-medium">{formatCurrency(item.sellingPrice)}</span>
+          <Margin item={item} />
+        </>
+      ),
+    },
+    { key: 'gst', header: 'GST', align: 'right', cell: (item) => <span className="text-ink-2">{item.gstRate}%</span> },
+    { key: 'stock', header: 'Stock', align: 'right', cell: (item) => <Stock item={item} /> },
+    {
+      key: 'menu',
+      header: '',
+      cell: (item) =>
+        can.manage && (
+          <DropdownMenu
+            label={`Actions for ${item.name}`}
+            trigger={<MoreHorizontal className="h-4 w-4" />}
+            items={[
+              { label: 'Change price or stock', icon: <Tag />, onClick: () => setQuick({ open: true, item }) },
+              { label: 'Edit all details', icon: <Pencil />, onClick: () => edit(item) },
+              item.status === 'ACTIVE'
+                ? { label: 'Make inactive', icon: <Archive />, onClick: () => setChanging([item]) }
+                : { label: 'Make active', icon: <ArchiveRestore />, onClick: () => setChanging([item]) },
+            ]}
+          />
+        ),
+    },
   ];
-  return <><PageHeader eyebrow="Stock & catalogue" title="Inventory items" description="Control prices, GST, barcodes and live stock availability from one catalogue." actions={<div className="flex flex-wrap gap-2"><Link href="/stock-valuation"><Button variant="outline">Stock valuation</Button></Link><Link href="/items/new"><Button leftIcon={<Plus className="h-4 w-4" />}>Add item</Button></Link></div>} /><Card className="overflow-hidden">{canManage && <div className="border-b border-light-on-surface/10 dark:border-dark-on-surface/10 bg-light-primary/5 dark:bg-dark-primary/5 p-4"><div className="flex flex-col gap-2 sm:flex-row"><div className="relative flex-1"><ScanBarcode className="absolute left-3 top-3 h-4 w-4 text-light-primary dark:text-dark-primary" /><input value={barcodeValue} onChange={(event) => setBarcodeValue(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void lookupBarcode(barcodeValue); } }} placeholder="Scan barcode to find and update item prices" aria-label="Scan barcode to update inventory prices" className="glass-input h-10 w-full rounded-xl pl-9 pr-3 text-sm focus-ring" /></div><Button variant="outline" loading={barcodeBusy} onClick={() => void lookupBarcode(barcodeValue)} leftIcon={<ScanBarcode className="h-4 w-4" />}>Find item</Button><Button variant="outline" onClick={() => { if (!cameraOn) prepareBarcodeAudio(); setCameraOn((value) => !value); }} leftIcon={<Camera className="h-4 w-4" />}>{cameraOn ? 'Stop camera' : 'Scan with camera'}</Button></div>{cameraOn && <div className="barcode-camera-view mt-3"><video ref={cameraVideoRef} autoPlay muted playsInline className="scanner-camera-video" /><span className="scanner-target" aria-hidden="true" /><p className="scanner-camera-hint">Align the barcode inside the frame</p></div>}</div>}<div className="flex flex-col gap-3 border-b border-light-on-surface/10 dark:border-dark-on-surface/10 p-4 sm:flex-row sm:items-center"><div className="flex min-w-0 flex-1 items-center gap-2"><SearchInput value={search} onChange={(value) => { setSearch(value); setPage(1); setSelectedIds([]); }} placeholder="Name, SKU, barcode, HSN, brand, category or price…" className="min-w-0 flex-1 xl:w-80" /><FilterPopover activeCount={Number(!!category) + Number(!!stockFilter) + Number(!!status)}><Select value={category} onChange={(event) => { setCategory(event.target.value); setPage(1); setSelectedIds([]); }} options={[{ value: "", label: "All categories" }, ...categories.map((value) => ({ value, label: value }))]} /><Select value={stockFilter} onChange={(event) => { setStockFilter(event.target.value); setPage(1); setSelectedIds([]); }} options={[{ value: "", label: "All stock levels" }, { value: "low", label: "Low stock" }, { value: "out", label: "Out of stock" }]} /><Select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); setSelectedIds([]); }} options={[{ value: "", label: "All statuses" }, { value: "ACTIVE", label: "Active" }, { value: "INACTIVE", label: "Inactive" }]} /></FilterPopover></div><span className="whitespace-nowrap font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant sm:ml-auto">{query.data?.total || 0} items</span></div><BulkActionBar count={canManage ? selectedIds.length : 0} onClear={() => setSelectedIds([])}><Button size="sm" variant="danger" loading={bulkDelete.isPending} onClick={() => setBulkDeleteOpen(true)} leftIcon={<Trash2 className="h-4 w-4" />}>Delete selected</Button></BulkActionBar>{query.error ? <QueryError error={query.error} onRetry={() => query.refetch()} /> : <><Table columns={columns} data={query.data?.items || []} keyExtractor={getId} loading={query.isLoading} minWidth={1250} mobilePriority={['stock', 'selling', 'active', 'category', 'gst', 'purchase']} selectedKeys={canManage ? selectedIds : undefined} onSelectionChange={canManage ? setSelectedIds : undefined} empty={<EmptyState icon={<PackagePlus className="h-6 w-6" />} title={debounced || category || status || stockFilter ? 'No matching items' : 'Start your inventory'} description={debounced || category || status || stockFilter ? 'Try clearing a filter or searching a different product.' : 'Add electrical products with their prices, GST and opening stock.'} action={!debounced ? <Link href="/items/new"><Button size="sm">Add first item</Button></Link> : undefined} />} /><Pagination page={page} totalPages={query.data?.totalPages || 1} total={query.data?.total || 0} onPageChange={(value) => { setPage(value); setSelectedIds([]); }} /></>}</Card><Modal open={!!stockEditItem} onClose={() => setStockEditItem(null)} title={`Edit stock · ${stockEditItem?.name || ''}`} description="Change only the current stock quantity. Prices and item details stay untouched." footer={<><Button variant="ghost" onClick={() => setStockEditItem(null)}>Cancel</Button><Button loading={saveStockOnly.isPending} onClick={() => saveStockOnly.mutate()}>Save stock</Button></>}><Input label={`Current stock (${stockEditItem?.unit || 'units'})`} type="number" min="0" step="any" value={stockOnlyValue} onChange={(event) => setStockOnlyValue(asNumber(event.target.value))} /></Modal><Modal open={!!scannedItem} onClose={() => setScannedItem(null)} title={`Update prices · ${scannedItem?.name || ""}`} description={`Barcode: ${scannedItem?.barcode || ""}`} footer={<><Button variant="ghost" onClick={() => setScannedItem(null)}>Cancel</Button><Button loading={saveScannedPrices.isPending} onClick={() => saveScannedPrices.mutate()}>Save prices</Button></>}><div className="grid gap-4 sm:grid-cols-2"><Input label="Purchase price (₹)" type="number" min="0" step="any" value={scannedPrices.purchasePrice} onChange={(event) => setScannedPrices((prices) => ({ ...prices, purchasePrice: asNumber(event.target.value) }))} /><Input label="Selling price (₹)" type="number" min="0" step="any" value={scannedPrices.sellingPrice} onChange={(event) => setScannedPrices((prices) => ({ ...prices, sellingPrice: asNumber(event.target.value) }))} /></div></Modal><ConfirmDialog open={!!deleting} onClose={() => setDeleting(null)} onConfirm={() => deleting && remove.mutate(getId(deleting))} loading={remove.isPending} title="Delete inventory item?" description={`${deleting?.name || 'This item'} will be permanently removed. If it appears on any invoice or purchase, make it inactive instead to preserve historical records.`} confirmLabel="Delete item" /><ConfirmDialog open={bulkDeleteOpen} onClose={() => setBulkDeleteOpen(false)} onConfirm={() => bulkDelete.mutate()} loading={bulkDelete.isPending} title={`Delete ${selectedItems.length} items?`} description="This permanently removes the selected items. Items already used on sales or purchase records may be rejected and should be made inactive instead." confirmLabel="Delete selected items" /></>;
+
+  return (
+    <>
+      <PageHeader
+        title="Items"
+        description="Everything you sell, with prices, GST and what is on the shelf."
+        actions={
+          can.manage && (
+            <>
+              <Button variant="secondary" onClick={() => setQuick({ open: true, item: null })} leftIcon={<ScanBarcode className="h-4 w-4" />}>
+                Scan to edit
+              </Button>
+              <ButtonLink href="/items/new" leftIcon={<Plus className="h-4 w-4" />}>
+                Add item
+              </ButtonLink>
+            </>
+          )
+        }
+      />
+      <RecordList
+        list={list}
+        caption="Items"
+        columns={columns}
+        onOpen={can.manage ? edit : undefined}
+        tabs={{ items: TABS, value: state.tab, onChange: (tab) => filter({ tab }) }}
+        search="Name, SKU, barcode, HSN, brand or price"
+        filters={
+          <FilterPopover activeCount={Number(!!state.category)} onReset={() => filter({ category: '' })}>
+            <Select label="Category" value={state.category} onChange={(event) => filter({ category: event.target.value })}>
+              <option value="">Any</option>
+              {categories.data?.map((category) => (
+                <option key={category}>{category}</option>
+              ))}
+            </Select>
+          </FilterPopover>
+        }
+        selectable={can.manage}
+        rowLabel={(item) => item.name}
+        bulkActions={
+          <Button size="sm" variant="outline" onClick={() => setChanging(list.selected)} leftIcon={inactive ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}>
+            {inactive ? 'Make active' : 'Make inactive'}
+          </Button>
+        }
+        noMatch={{ low: 'Nothing is running low', out: 'Nothing is out of stock' }[state.tab] || 'No matching items'}
+        empty={{
+          icon: <Package />,
+          title: 'No items yet',
+          description: 'Add what you sell with its price and GST rate, and it is ready for billing.',
+          action: can.manage && <ButtonLink href="/items/new">Add your first item</ButtonLink>,
+        }}
+      />
+      <QuickEdit open={quick.open} item={quick.item} onClose={() => setQuick((current) => ({ ...current, open: false }))} />
+      <SetActive
+        targets={changing}
+        active={changing[0]?.status === 'INACTIVE'}
+        noun="item"
+        effect="It can no longer be added to bills or orders. Past bills stay as they are, and you can make it active again at any time."
+        run={itemService.update}
+        onClose={() => setChanging([])}
+        onDone={() => list.setSelectedIds([])}
+      />
+    </>
+  );
 }

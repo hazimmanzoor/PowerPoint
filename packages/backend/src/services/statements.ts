@@ -1,10 +1,13 @@
 import type { PartyType } from "@prisma/client";
 import { Decimal } from "decimal.js";
 import { prisma } from "../db";
+import { endOfDay, startOfDay } from "../utils/dates";
 import { AppError } from "../utils/errors";
 import { decimal, money } from "../utils/money";
 
 interface StatementEntry {
+  /** The bill or payment behind this line. */
+  id: string;
   date: Date;
   type: string;
   reference: string;
@@ -26,8 +29,9 @@ export async function partyStatement(
   partyType: PartyType,
   partyId: string,
   startDate = new Date(0),
-  endDate = new Date(),
+  endDate = startOfDay(),
 ) {
+  const until = endOfDay(endDate);
   const party = partyType === "CUSTOMER"
     ? await prisma.customer.findFirst({ where: { id: partyId, shopId } })
     : await prisma.supplier.findFirst({ where: { id: partyId, shopId } });
@@ -35,17 +39,17 @@ export async function partyStatement(
 
   const [documents, payments] = partyType === "CUSTOMER"
     ? await Promise.all([
-        prisma.sale.findMany({ where: { shopId, customerId: partyId, status: "COMPLETED", invoiceDate: { lte: endDate } }, orderBy: { invoiceDate: "asc" } }),
+        prisma.sale.findMany({ where: { shopId, customerId: partyId, status: "COMPLETED", invoiceDate: { lte: until } }, orderBy: { invoiceDate: "asc" } }),
         prisma.payment.findMany({
-          where: { shopId, customerId: partyId, paymentDate: { lte: endDate } },
+          where: { shopId, customerId: partyId, paymentDate: { lte: until } },
           include: { sale: { select: { status: true } } },
           orderBy: { paymentDate: "asc" },
         }).then((entries) => entries.filter((payment) => !payment.saleId || payment.sale?.status === "COMPLETED")),
       ])
     : await Promise.all([
-        prisma.purchase.findMany({ where: { shopId, supplierId: partyId, status: "COMPLETED", billDate: { lte: endDate } }, orderBy: { billDate: "asc" } }),
+        prisma.purchase.findMany({ where: { shopId, supplierId: partyId, status: "COMPLETED", billDate: { lte: until } }, orderBy: { billDate: "asc" } }),
         prisma.payment.findMany({
-          where: { shopId, supplierId: partyId, paymentDate: { lte: endDate } },
+          where: { shopId, supplierId: partyId, paymentDate: { lte: until } },
           include: { purchase: { select: { status: true } } },
           orderBy: { paymentDate: "asc" },
         }).then((entries) => entries.filter((payment) => !payment.purchaseId || payment.purchase?.status === "COMPLETED")),
@@ -59,6 +63,7 @@ export async function partyStatement(
     const reference = "invoiceNumber" in document ? document.invoiceNumber : document.billNumber;
     const amount = money(document.grandTotal);
     entries.push({
+      id: document.id,
       date,
       type: isSale ? "SALE" : "PURCHASE",
       reference,
@@ -70,6 +75,7 @@ export async function partyStatement(
   for (const payment of payments) {
     const effect = paymentEffect(partyType, payment.direction, payment.amount);
     entries.push({
+      id: payment.id,
       date: payment.paymentDate,
       type: payment.direction,
       reference: payment.paymentNumber,

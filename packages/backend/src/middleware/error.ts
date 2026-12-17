@@ -31,12 +31,18 @@ export function errorHandler(
     if (error.code === "P2028") {
       return sendError(res, "The database transaction could not be completed", 409, "TRANSACTION_ERROR");
     }
+    if (error.code === "P2034") {
+      return sendError(res, "Another save was using the same record. Please try again.", 409, "WRITE_CONFLICT");
+    }
   }
   if (error instanceof Prisma.PrismaClientValidationError) {
     return sendError(res, "Invalid database operation", 400, "DATABASE_VALIDATION_ERROR");
   }
   if (error instanceof SyntaxError && "body" in error) {
     return sendError(res, "Malformed JSON request body", 400, "INVALID_JSON");
+  }
+  if (error instanceof Error && "type" in error && error.type === "entity.too.large") {
+    return sendError(res, "This upload is too large", 413, "PAYLOAD_TOO_LARGE");
   }
   const message = error instanceof Error ? error.message : "Internal server error";
   if (!config.isProduction) {

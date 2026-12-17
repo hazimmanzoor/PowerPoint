@@ -7,10 +7,14 @@ export const queryBoolean = z.preprocess(
   (value) => value === "true" ? true : value === "false" ? false : value,
   z.boolean(),
 );
-export const optionalDate = z.preprocess(
-  (value) => (value === "" || value === null ? undefined : value),
-  z.coerce.date(),
-).optional();
+const emptyToUndefined = (value: unknown) => (value === "" || value === null ? undefined : value);
+/** An empty form field means "no value": stored as null, so a saved value can also be cleared. */
+export const emptyToNull = (value: unknown) => (value === "" ? null : value);
+
+/** For filters, where an empty value means "not filtered". */
+export const optionalDate = z.preprocess(emptyToUndefined, z.coerce.date().optional()).optional();
+/** For saved records, where an empty value removes the date. */
+export const clearableDate = z.preprocess(emptyToNull, z.coerce.date().nullable()).optional();
 export const moneyValue = z.coerce.number().finite().min(-1_000_000_000).max(1_000_000_000);
 export const positiveMoney = z.coerce.number().finite().positive().max(1_000_000_000);
 export const nonNegativeMoney = z.coerce.number().finite().min(0).max(1_000_000_000);
@@ -30,7 +34,26 @@ export const dateQuery = z.object({
   endDate: optionalDate,
 });
 
-export const gstinOrEmpty = z.preprocess(
-  (value) => (value === "" || value === null ? undefined : value),
-  gstin.optional(),
-);
+export const gstinOrEmpty = z.preprocess(emptyToNull, gstin.nullable()).optional();
+export const hsnCodeOrEmpty = z.preprocess(
+  emptyToNull,
+  z.string().trim().regex(/^\d{4,8}$/, "HSN code must contain 4 to 8 digits").nullable(),
+).optional();
+
+type WithoutDefault<Field> = Field extends z.ZodDefault<infer Inner> ? Inner : Field;
+type UpdateShape<Shape extends z.ZodRawShape> = {
+  -readonly [Key in keyof Shape]: z.ZodOptional<WithoutDefault<Shape[Key]>>;
+};
+
+/**
+ * Turn a create schema into an update schema: every field is optional and create-time defaults
+ * are dropped. `.partial()` alone keeps `.default()`, so saving one field would silently reset
+ * every field the client left out.
+ */
+export function updateSchemaFor<Shape extends z.ZodRawShape>(schema: z.ZodObject<Shape>): z.ZodObject<UpdateShape<Shape>> {
+  const fields = Object.entries(schema.shape).map(([key, field]) => {
+    const base = field instanceof z.ZodDefault ? field.unwrap() : field;
+    return [key, z.optional(base as z.ZodType)];
+  });
+  return z.object(Object.fromEntries(fields)) as unknown as z.ZodObject<UpdateShape<Shape>>;
+}

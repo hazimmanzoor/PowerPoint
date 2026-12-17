@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { gstinOrEmpty, optionalText } from "./common";
+import { emptyToNull, gstinOrEmpty, optionalText } from "./common";
 import { isSafeImageAsset } from "../security/assets";
 
 const imageAsset = z.preprocess(
@@ -18,14 +18,14 @@ export const shopUpdateSchema = z.object({
   bankIfsc: z.string().trim().toUpperCase().max(11).optional().nullable(),
   bankBranch: optionalText,
   upiId: optionalText,
-  email: z.string().trim().toLowerCase().email().optional().nullable(),
+  email: z.preprocess(emptyToNull, z.string().trim().toLowerCase().email().nullable()).optional(),
   phone: z.string().trim().max(20).optional().nullable(),
-  gstin: gstinOrEmpty.optional(),
+  gstin: gstinOrEmpty,
   address: optionalText,
   city: z.string().trim().max(100).optional().nullable(),
   state: z.string().trim().max(100).optional().nullable(),
-  stateCode: z.string().trim().regex(/^\d{2}$/).optional().nullable(),
-  pincode: z.string().trim().regex(/^\d{6}$/).optional().nullable(),
+  stateCode: z.preprocess(emptyToNull, z.string().trim().regex(/^\d{2}$/, "State code must be 2 digits").nullable()).optional(),
+  pincode: z.preprocess(emptyToNull, z.string().trim().regex(/^\d{6}$/, "PIN code must be 6 digits").nullable()).optional(),
   logoUrl: imageAsset,
   upiQrUrl: imageAsset,
   invoicePrefix: z.string().trim().min(1).max(20).regex(/^[A-Za-z0-9/-]+$/).optional(),

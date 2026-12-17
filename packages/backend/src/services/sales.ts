@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { Decimal } from "decimal.js";
-import { prisma } from "../db";
+import { runTransaction } from "../db";
 import type { z } from "zod";
 import type { saleCreateSchema, saleUpdateSchema } from "../validations/sale";
 import { AppError } from "../utils/errors";
@@ -154,11 +154,11 @@ async function createSaleRecord(tx: Tx, shopId: string, userId: string, input: S
 
 export async function createSale(shopId: string, userId: string, input: SaleInput, existingTx?: Tx) {
   if (existingTx) return createSaleRecord(existingTx, shopId, userId, input);
-  return prisma.$transaction((tx) => createSaleRecord(tx, shopId, userId, input), { timeout: 30_000 });
+  return runTransaction((tx) => createSaleRecord(tx, shopId, userId, input));
 }
 
 export async function updateSale(shopId: string, userId: string, id: string, input: SaleUpdate) {
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     const old = await getSaleOrThrow(tx, shopId, id);
     if (old.status === "CANCELLED") throw new AppError("A cancelled sale cannot be edited", 409, "SALE_CANCELLED");
     const nextStatus = input.status ?? old.status;
@@ -174,7 +174,10 @@ export async function updateSale(shopId: string, userId: string, id: string, inp
     const customerName = customerId ? null : input.customerName !== undefined ? input.customerName : old.customerName;
     const customerPhone = customerId ? null : input.customerPhone !== undefined ? input.customerPhone : old.customerPhone;
     const lines = input.items ?? existingLines(old);
-    const itemRecords = await loadInvoiceItems(tx, shopId, lines);
+    // A completed bill keeps the cost it was sold at, so a later price change doesn't alter its profit.
+    const soldAtCost = new Map(old.status === "COMPLETED" ? old.items.map((line) => [line.itemId, line.purchasePrice]) : []);
+    const itemRecords = (await loadInvoiceItems(tx, shopId, lines))
+      .map((item) => ({ ...item, purchasePrice: soldAtCost.get(item.id) ?? item.purchasePrice }));
     const totals = calculateInvoice(
       lines,
       itemRecords,
@@ -258,11 +261,11 @@ export async function updateSale(shopId: string, userId: string, id: string, inp
       }
     }
     return tx.sale.findUniqueOrThrow({ where: { id: old.id }, include: saleInclude });
-  }, { timeout: 30_000 });
+  });
 }
 
 export async function cancelSale(shopId: string, id: string) {
-  return prisma.$transaction(async (tx) => {
+  return runTransaction(async (tx) => {
     const sale = await getSaleOrThrow(tx, shopId, id);
     if (sale.status === "CANCELLED") return sale;
     if (sale.status === "COMPLETED") {
@@ -273,5 +276,5 @@ export async function cancelSale(shopId: string, id: string) {
     }
     await tx.sale.update({ where: { id: sale.id }, data: { status: "CANCELLED", cancelledAt: new Date() } });
     return tx.sale.findUniqueOrThrow({ where: { id: sale.id }, include: saleInclude });
-  }, { timeout: 30_000 });
+  });
 }

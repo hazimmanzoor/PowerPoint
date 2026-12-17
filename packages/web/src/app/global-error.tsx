@@ -1,5 +1,19 @@
 'use client';
 
+/** Shown when the layout itself fails, so it can't rely on the app's styles or components. */
 export default function GlobalError({ reset }: { error: Error & { digest?: string }; reset: () => void }) {
-  return <html lang="en"><body style={{ margin: 0, minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#10131A', color: '#E2E2E9', fontFamily: '"Plus Jakarta Sans", system-ui, sans-serif' }}><main style={{ maxWidth: 440, padding: 32, textAlign: 'center', borderRadius: 24, background: 'rgba(26, 29, 36, 0.72)', border: '1px solid rgba(255,255,255,0.12)', backdropFilter: 'blur(24px)' }}><img src="/images/power-point-emblem-glass.png" alt="Power Point Electricals" width={80} height={80} style={{ objectFit: 'cover', borderRadius: 18, margin: '0 auto' }} /><h1 style={{ fontWeight: 700, fontSize: 24, marginTop: 18, letterSpacing: '-0.02em' }}>Something went wrong</h1><p style={{ color: '#9BA4B5', lineHeight: 1.7, fontSize: 14 }}>The application could not recover automatically. Please reload to reconnect.</p><button onClick={reset} style={{ border: 0, borderRadius: 9999, padding: '12px 24px', background: '#AAC7FF', color: '#002F65', fontWeight: 700, cursor: 'pointer', marginTop: 16 }}>Reload application</button></main></body></html>;
+  return (
+    <html lang="en-IN">
+      <body style={{ margin: 0, minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#0a0a0a', color: '#fff', fontFamily: 'system-ui, sans-serif' }}>
+        <main style={{ maxWidth: 420, padding: 24, textAlign: 'center' }}>
+          <img src="/icons/pwa-192.png" alt="Power Point Electricals" width={72} height={72} style={{ borderRadius: 12 }} />
+          <h1 style={{ margin: '28px 0 0', fontFamily: 'Georgia, serif', fontWeight: 400, fontSize: 32, lineHeight: 1.15 }}>Something went wrong</h1>
+          <p style={{ margin: '14px 0 0', color: '#a8a8a2', fontSize: 15, lineHeight: 1.6 }}>Everything you have saved is safe. Reload to carry on.</p>
+          <button onClick={reset} style={{ marginTop: 28, height: 48, padding: '0 24px', border: 0, borderRadius: 4, background: '#fff', color: '#0a0a0a', fontSize: 15, fontWeight: 500, cursor: 'pointer' }}>
+            Reload
+          </button>
+        </main>
+      </body>
+    </html>
+  );
 }

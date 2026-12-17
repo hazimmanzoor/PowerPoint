@@ -1,64 +1,176 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
+import { Alert, Button, Input, Modal, NumberField, Select, Switch, Textarea } from './ui';
+import { gstRateOptions, UNITS } from '@/lib/constants';
 import { getErrorMessage } from '@/lib/errors';
-import { PackagePlus, Plus } from 'lucide-react';
-import { Alert, Button, Input, Modal, Select, Textarea } from './ui';
-import type { BillLine } from '@/lib/utils';
+import { useCan } from '@/lib/permissions';
+import { itemService } from '@/lib/services';
+import { useStore } from '@/lib/store';
+import { asNumber, round, type BillLine } from '@/lib/utils';
 
-interface CustomItemValues {
-  name: string; description: string; hsnCode: string; unit: string;
-  quantity: number; rate: number; discount: number; gstRate: number;
+const blank = { name: '', description: '', hsnCode: '', unit: 'PCS', quantity: 1, rate: 0, discount: 0, gstRate: 0, cost: 0 };
+
+/** Labour is billed again and again, and needs only one entry in the catalogue. */
+async function isSaved(name: string) {
+  const { items } = await itemService.list({ search: name, limit: 50 });
+  return items.some((item) => item.name.trim().toLowerCase() === name.toLowerCase());
 }
 
-const emptyValues: CustomItemValues = {
-  name: '', description: '', hsnCode: '', unit: 'PCS', quantity: 1, rate: 0, discount: 0, gstRate: 0,
-};
-
-export function CustomItemModal({ open, onClose, onAdd, gstEnabled }: {
+/** A line for something that isn't in the catalogue, such as labour or a one-off product. */
+export function CustomItemModal({
+  open,
+  name,
+  onClose,
+  onAdd,
+  gstEnabled,
+  target = 'sale',
+}: {
   open: boolean;
+  /** Typed in the item search before this was opened. */
+  name: string;
   onClose: () => void;
-  onAdd: (line: BillLine) => void | Promise<void>;
+  onAdd: (line: BillLine) => void;
   gstEnabled: boolean;
+  target?: 'sale' | 'order';
 }) {
-  const [values, setValues] = useState<CustomItemValues>(emptyValues);
+  const can = useCan();
+  const defaultGstRate = useStore((state) => state.shop?.defaultGstRate ?? 0);
+  const [values, setValues] = useState(blank);
+  const [keep, setKeep] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  useEffect(() => { if (open) { setValues(emptyValues); setError(''); setSaving(false); } }, [open]);
-  const set = <K extends keyof CustomItemValues>(key: K, value: CustomItemValues[K]) => setValues((current) => ({ ...current, [key]: value }));
+  useEffect(() => {
+    if (!open) return;
+    setValues({ ...blank, name, gstRate: defaultGstRate });
+    setKeep(true);
+    setError('');
+  }, [open, name, defaultGstRate]);
+  const set = (patch: Partial<typeof blank>) => setValues((current) => ({ ...current, ...patch }));
 
-  const submit = async (event?: FormEvent) => {
-    event?.preventDefault();
-    const name = values.name.trim();
-    if (name.length < 2) { setError('Enter a descriptive item or service name (at least 2 characters).'); return; }
-    if (values.hsnCode && !/^\d{4,8}$/.test(values.hsnCode)) { setError('HSN must contain 4–8 digits, or leave it empty.'); return; }
-    if (!Number.isFinite(values.quantity) || values.quantity <= 0) { setError('Quantity must be greater than zero.'); return; }
-    if (!Number.isFinite(values.rate) || values.rate < 0) { setError('Rate cannot be negative.'); return; }
-    if (!Number.isFinite(values.discount) || values.discount < 0 || values.discount > values.quantity * values.rate) { setError('Discount must be between zero and the line total.'); return; }
-    const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const itemName = values.name.trim();
+    const problem = !itemName
+      ? 'Enter a name for this item.'
+      : values.hsnCode && values.hsnCode.length < 4
+        ? 'An HSN or SAC code has 4 to 8 digits.'
+        : !(values.quantity > 0)
+          ? 'Enter a quantity.'
+          : values.rate < 0 || values.cost < 0
+            ? 'Prices cannot be negative.'
+            : values.discount < 0 || values.discount > round(values.quantity * values.rate)
+              ? 'The discount is more than this line.'
+              : '';
+    if (problem) return setError(problem);
+
+    const description = values.description.trim();
     setSaving(true);
-    try { await onAdd({
-      itemId: `custom-${id}`, custom: true, name, description: values.description.trim(),
-      hsnCode: values.hsnCode, unit: values.unit, quantity: values.quantity, rate: values.rate,
-      discount: values.discount, gstRate: values.gstRate, purchasePrice: 0,
-    }); onClose(); } catch (saveError) { setError(getErrorMessage(saveError, 'Could not save this item to the catalogue.')); } finally { setSaving(false); }
+    setError('');
+    try {
+      if (can.manage && keep && !(await isSaved(itemName))) {
+        await itemService.create({
+          name: itemName,
+          description,
+          hsnCode: values.hsnCode,
+          unit: values.unit,
+          purchasePrice: values.cost,
+          sellingPrice: values.rate,
+          gstRate: values.gstRate,
+          stock: 0,
+          lowStockThreshold: 0,
+        });
+      }
+      onAdd({
+        itemId: `custom-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        custom: true,
+        name: itemName,
+        description,
+        hsnCode: values.hsnCode,
+        unit: values.unit,
+        quantity: values.quantity,
+        rate: values.rate,
+        discount: values.discount,
+        gstRate: values.gstRate,
+        purchasePrice: values.cost,
+      });
+      onClose();
+    } catch (cause) {
+      setError(getErrorMessage(cause, 'This item could not be saved.'));
+    } finally {
+      setSaving(false);
+    }
   };
 
-  return <Modal open={open} onClose={onClose} title="Add a custom item" description="Add a product or service line and save it to your item catalogue for future invoices." size="lg" footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" form="custom-item-form" loading={saving} leftIcon={<Plus className="h-4 w-4" />}>Save item & add to sale</Button></>}>
-    <form id="custom-item-form" onSubmit={submit} className="space-y-5">
-      <Alert variant="info" title="Catalogue item">This item will be saved with zero stock. Add stock later from Inventory if it is a physical product.</Alert>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Input label="Item / service name" required autoFocus placeholder="e.g. Installation and wiring labour" value={values.name} onChange={(event) => set('name', event.target.value)} containerClassName="sm:col-span-2" />
-        <Textarea label="Description (optional)" placeholder="Specifications, service details, warranty…" value={values.description} onChange={(event) => set('description', event.target.value)} containerClassName="sm:col-span-2" />
-        <Input label="HSN / SAC (optional)" placeholder="4–8 digits" maxLength={8} value={values.hsnCode} onChange={(event) => set('hsnCode', event.target.value.replace(/\D/g, ''))} />
-        <Select label="Unit" value={values.unit} onChange={(event) => set('unit', event.target.value)} options={['PCS', 'NOS', 'BOX', 'PACK', 'MTR', 'KG', 'GM', 'LTR', 'SET', 'PAIR', 'DOZEN', 'ROLL', 'OTHER'].map((unit) => ({ value: unit, label: unit }))} />
-        <Input label="Quantity" required type="number" min="0.01" step="any" value={values.quantity} onChange={(event) => set('quantity', Number(event.target.value))} />
-        <Input label="Rate (₹)" required type="number" min="0" step="any" value={values.rate} onChange={(event) => set('rate', Number(event.target.value))} />
-        <Input label="Discount (₹)" type="number" min="0" step="any" value={values.discount} onChange={(event) => set('discount', Number(event.target.value))} />
-        <Select label="GST rate" value={values.gstRate} disabled={!gstEnabled} onChange={(event) => set('gstRate', Number(event.target.value))} options={[0, 0.25, 3, 5, 12, 18, 28].map((rate) => ({ value: rate, label: `${rate}% GST` }))} hint={!gstEnabled ? 'GST is disabled for this sale.' : 'You can change this per line after adding.'} />
-      </div>
-      {error && <Alert variant="danger" onClose={() => setError('')}>{error}</Alert>}
-      <div className="flex items-center gap-2 text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant"><PackagePlus className="h-4 w-4 text-light-primary dark:text-dark-primary" />You can edit quantity, rate, discount, and GST or remove the item from the sale at any time.</div>
-    </form>
-  </Modal>;
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Custom item"
+      description="For labour, services or anything that isn’t in your items."
+      size="lg"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" form="custom-item-form" loading={saving}>
+            Add to {target}
+          </Button>
+        </>
+      }
+    >
+      <form id="custom-item-form" noValidate onSubmit={submit} className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <Input
+          label="Item / service name"
+          required
+          data-autofocus
+          maxLength={200}
+          placeholder="On-site wiring, 2 hours"
+          value={values.name}
+          onChange={(event) => set({ name: event.target.value })}
+          containerClassName="col-span-full"
+        />
+        <NumberField label="Quantity" required value={values.quantity} onChange={(quantity) => set({ quantity })} />
+        <Select label="Unit" value={values.unit} onChange={(event) => set({ unit: event.target.value })} options={UNITS} />
+        <NumberField label="Rate (₹)" required value={values.rate} onChange={(rate) => set({ rate })} />
+        <NumberField label="Discount (₹)" value={values.discount} onChange={(discount) => set({ discount })} />
+        <Input
+          label="HSN / SAC (optional)"
+          inputMode="numeric"
+          maxLength={8}
+          value={values.hsnCode}
+          onChange={(event) => set({ hsnCode: event.target.value.replace(/\D/g, '') })}
+          containerClassName="sm:col-span-2"
+        />
+        <Select
+          label="GST rate"
+          value={gstEnabled ? values.gstRate : ''}
+          disabled={!gstEnabled}
+          onChange={(event) => set({ gstRate: asNumber(event.target.value) })}
+          options={gstEnabled ? gstRateOptions(values.gstRate) : [{ value: '', label: 'None' }]}
+          containerClassName={can.manage ? undefined : 'sm:col-span-2'}
+        />
+        {can.manage && <NumberField label="Your cost (₹)" value={values.cost} onChange={(cost) => set({ cost })} />}
+        <Textarea
+          label="Description (optional)"
+          rows={2}
+          maxLength={2000}
+          value={values.description}
+          onChange={(event) => set({ description: event.target.value })}
+          containerClassName="col-span-full"
+        />
+        {can.manage && (
+          <div className="col-span-full">
+            <Switch checked={keep} onChange={setKeep} label="Save to your items" description="So you can pick it from the list next time. It starts with no stock." />
+          </div>
+        )}
+        {error && (
+          <div className="col-span-full">
+            <Alert variant="danger">{error}</Alert>
+          </div>
+        )}
+      </form>
+    </Modal>
+  );
 }

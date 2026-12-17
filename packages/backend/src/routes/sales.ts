@@ -27,6 +27,7 @@ saleRouter.get("/", validate({ query: saleQuerySchema }), asyncHandler(async (re
     ...(query.paymentStatus ? { paymentStatus: query.paymentStatus } : {}),
     ...(query.paymentType ? { paymentType: query.paymentType } : {}),
     ...(query.gstType ? { gstType: query.gstType } : {}),
+    ...(query.hasBalance ? { status: "COMPLETED" as const, balanceAmount: { gt: 0 } } : {}),
     ...(dateRange(query.startDate, query.endDate) ? { invoiceDate: dateRange(query.startDate, query.endDate) } : {}),
     ...(query.search ? { AND: searchTokens(query.search).map((token) => ({ OR: [
       insensitiveContains("invoiceNumber", token), insensitiveContains("customerName", token), insensitiveContains("customerPhone", token), insensitiveContains("notes", token),
@@ -36,7 +37,7 @@ saleRouter.get("/", validate({ query: saleQuerySchema }), asyncHandler(async (re
     ] })) as Prisma.SaleWhereInput[] } : {}),
   };
   const [items, total] = await Promise.all([
-    prisma.sale.findMany({ where, include: saleInclude, orderBy: { invoiceDate: query.sortOrder }, skip: (query.page - 1) * query.limit, take: query.limit }),
+    prisma.sale.findMany({ where, include: saleInclude, orderBy: [{ invoiceDate: query.sortOrder }, { invoiceSequence: query.sortOrder }], skip: (query.page - 1) * query.limit, take: query.limit }),
     prisma.sale.count({ where }),
   ]);
   sendSuccess(res, paginated(items, total, query.page, query.limit));

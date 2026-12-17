@@ -1,15 +1,15 @@
 import api, { setCsrfToken } from './api';
 import axios from 'axios';
-import { matchesSearch, queryString } from './utils';
+import { STATES } from './constants';
+import { queryString } from './utils';
 import type {
   AuthData, CashBookReport, Customer, DashboardData, DayBookReport, Expense, GstReportRow, Gstr3bData, Item, ListParams,
   Paginated, Payment, PaymentPayload, ProfitLossData, Purchase, PurchasePayload, Sale,
-  SalePayload, SalesPurchaseAnalytics, Shop, StockMovementReport, StockReportRow, StockValuationData, Supplier, User,
+  PartyKind, SalePayload, SalesPurchaseAnalytics, Shop, Statement, StockMovementReport, StockReportRow, Supplier, TaxTotals, User,
 } from './types';
 
 type Raw = Record<string, any>;
 type Normalizer<T> = (value: Raw) => T;
-const r2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
 const unwrap = <T>(value: Raw, key?: string): T => (key && value?.[key] !== undefined ? value[key] : value) as T;
 
 function normalizeShop(value: Raw = {}): Shop {
@@ -19,6 +19,8 @@ function normalizeShop(value: Raw = {}): Shop {
     defaultGstRate: value.defaultGstRate ?? settings.defaultGstRate,
     lowStockThreshold: value.lowStockThreshold ?? settings.lowStockThreshold,
     invoiceFooter: value.invoiceFooter ?? settings.invoiceFooter,
+    termsAndConditions: value.termsAndConditions ?? settings.termsAndConditions,
+    roundOff: value.roundOff ?? settings.roundOff ?? true,
   } as Shop;
 }
 
@@ -132,6 +134,7 @@ function normalizeParams(params: ListParams | Record<string, unknown> = {}, enti
   return output;
 }
 
+/** Leaves out fields that were not given. An emptied field is sent as null, which clears it. */
 function cleanPayload(payload: unknown): Raw {
   const output: Raw = {};
   for (const [key, value] of Object.entries((payload || {}) as Raw)) {
@@ -170,18 +173,18 @@ function purchasePayload(payload: Partial<PurchasePayload>): Raw {
 
 function paymentPayload(payload: Partial<PaymentPayload>): Raw {
   const output = cleanPayload(payload);
-  const received = output.type === 'RECEIVED';
-  output.direction = received ? 'RECEIPT' : 'PAYMENT';
-  output.partyType = received ? 'CUSTOMER' : 'SUPPLIER';
-  delete output.type;
+  if (output.type) {
+    const received = output.type === 'RECEIVED';
+    output.direction = received ? 'RECEIPT' : 'PAYMENT';
+    output.partyType = received ? 'CUSTOMER' : 'SUPPLIER';
+    delete output.type;
+  }
   return output;
 }
 
 function expensePayload(payload: unknown): Raw {
   const output = cleanPayload(payload);
-  if (output.title && !output.description) output.description = output.title;
-  const categories: Raw = { SHOP_RENT: 'RENT', PROFESSIONAL: 'PROFESSIONAL_FEES', OFFICE: 'OFFICE_SUPPLIES' };
-  if (output.category) output.category = categories[output.category] || output.category;
+  if (output.title !== undefined && output.description === undefined) output.description = output.title;
   delete output.title;
   delete output.notes;
   delete output.status;
@@ -240,7 +243,6 @@ export const authService = {
     const user = normalizeUser(data.user);
     return { token: 'cookie-session', user, shop: normalizeShop(data.shop || data.user?.shop || user.shop) };
   },
-  updateProfile: async (payload: Partial<User>) => normalizeUser(unwrap<Raw>((await api.patch<Raw>('/auth/profile', userPayload(payload))).data, 'user')),
   changePassword: async (payload: { currentPassword: string; newPassword: string }) => (await api.post<{ message: string }>('/auth/change-password', payload)).data,
   sessions: async () => (await api.get<{ sessions: Array<{ id: string; deviceName?: string; userAgent?: string; createdAt: string; lastUsedAt?: string; expiresAt: string; isCurrent: boolean; locationLatitude?: number | null; locationLongitude?: number | null; locationAccuracy?: number | null; locationUpdatedAt?: string | null }> }>('/auth/sessions')).data.sessions,
   shareSessionLocation: async (payload: { latitude: number; longitude: number; accuracy?: number }) => (await api.post<{ message: string }>('/auth/sessions/location', payload)).data,
@@ -315,63 +317,50 @@ export const userService = {
     const prepared = userPayload(payload);
     const password = prepared.password;
     delete prepared.password;
-    if (password) await api.post(`/users/${id}/reset-password`, { newPassword: password });
     const user = normalizeUser(unwrap<Raw>((await api.patch<Raw>(`/users/${id}`, prepared)).data, 'user'));
+    if (password) await api.post(`/users/${id}/reset-password`, { newPassword: password });
     return user;
   },
   remove: async (id: string) => (await api.delete<Raw>(`/users/${id}`)).data,
 };
 
+const SHOP_SETTINGS = ['defaultGstRate', 'lowStockThreshold', 'roundOff', 'invoiceFooter', 'termsAndConditions'];
+
 export const shopService = {
   get: async () => normalizeShop(unwrap<Raw>((await api.get<Raw>('/shop')).data, 'shop')),
-  update: async (payload: Partial<Shop>) => {
-    const prepared = cleanPayload(payload);
-    if (typeof prepared.invoicePrefix === 'string') prepared.invoicePrefix = prepared.invoicePrefix.replace(/-+$/, '');
-    return normalizeShop(unwrap<Raw>((await api.patch<Raw>('/shop', prepared)).data, 'shop'));
-  },
-  updateSettings: async (payload: Partial<Shop>) => {
-    const prepared = cleanPayload(payload);
-    const settingKeys = ['defaultGstRate', 'lowStockThreshold', 'invoiceFooter', 'roundOff', 'termsAndConditions', 'autoBackup', 'backupFrequency', 'financialYearStart'];
-    const settings: Raw = {};
-    const shopValues: Raw = {};
-    for (const [key, value] of Object.entries(prepared)) (settingKeys.includes(key) ? settings : shopValues)[key] = value;
-    const shop = Object.keys(shopValues).length ? await shopService.update(shopValues) : await shopService.get();
-    if (!Object.keys(settings).length) return shop;
-    const data = unwrap<Raw>((await api.patch<Raw>('/settings', settings)).data, 'settings');
-    return normalizeShop({ ...shop, ...data, settings: data });
+  /** Saves any of the shop's details. The API keeps some of them on the shop and the rest in its settings. */
+  update: async (changes: Partial<Shop>) => {
+    const entries = Object.entries(cleanPayload(changes));
+    const settings = Object.fromEntries(entries.filter(([key]) => SHOP_SETTINGS.includes(key)));
+    const shop = Object.fromEntries(entries.filter(([key]) => !SHOP_SETTINGS.includes(key)));
+    if (Object.keys(settings).length) await api.patch('/settings', settings);
+    if (Object.keys(shop).length) await api.patch('/shop', shop);
+    return shopService.get();
   },
 };
 
-function revenueSeries(raw: Raw, sales: Sale[]) {
-  if (Array.isArray(raw.revenueSeries)) return raw.revenueSeries;
-  const groups = new Map<string, { label: string; revenue: number; profit: number }>();
-  for (const sale of [...sales].sort((a, b) => a.invoiceDate.localeCompare(b.invoiceDate))) {
-    const label = new Date(sale.invoiceDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
-    const group = groups.get(label) || { label, revenue: 0, profit: 0 };
-    group.revenue += sale.grandTotal || 0;
-    group.profit += (sale.taxableAmount || 0) - (sale.items || []).reduce((sum, line) => sum + (line.item?.purchasePrice || 0) * line.quantity, 0);
-    groups.set(label, group);
-  }
-  return [...groups.values()];
-}
-
-function normalizeDashboard(raw: Raw = {}, period = false): DashboardData {
-  const recentSales = (raw.recentSales || []).map(normalizeSale) as Sale[];
+function normalizeDashboard(raw: Raw = {}): DashboardData {
   return {
     todaySales: raw.todaySales ?? 0,
-    todayPurchases: raw.todayPurchases ?? raw.purchases?.total ?? 0,
-    todayProfit: raw.todayProfit ?? raw.profit?.net ?? 0,
-    monthlyRevenue: period ? raw.sales?.grandTotal ?? 0 : raw.monthSales ?? raw.sales?.grandTotal ?? 0,
-    monthlyProfit: raw.profit?.gross ?? raw.profit?.net ?? 0,
+    todaySalesCount: raw.todaySalesCount ?? 0,
+    todayPurchases: raw.todayPurchases ?? 0,
+    todayPurchasesCount: raw.todayPurchasesCount ?? 0,
+    periodSales: raw.sales?.grandTotal ?? 0,
+    periodSalesCount: raw.sales?.count ?? 0,
+    periodPurchases: raw.purchases?.grandTotal ?? raw.purchases?.total ?? 0,
+    taxableSales: raw.sales?.taxableAmount ?? 0,
+    costOfGoods: raw.sales?.cogs ?? 0,
+    grossProfit: raw.profit?.gross ?? 0,
+    netProfit: raw.profit?.net ?? 0,
+    expenses: raw.expenses?.total ?? (typeof raw.expenses === 'number' ? raw.expenses : 0),
     totalReceivables: raw.customerOutstanding ?? 0,
     totalPayables: raw.supplierOutstanding ?? 0,
     totalCustomers: raw.customers ?? 0,
     totalItems: raw.inventory?.items ?? 0,
+    stockValue: raw.inventory?.value ?? 0,
     lowStockCount: raw.inventory?.lowStockCount ?? 0,
-    salesCount: raw.sales?.count ?? 0,
-    expenses: raw.expenses?.total ?? raw.expenses ?? 0,
-    revenueSeries: revenueSeries(raw, recentSales),
-    recentSales,
+    revenueSeries: raw.revenueSeries || [],
+    recentSales: (raw.recentSales || []).map(normalizeSale),
     recentPurchases: (raw.recentPurchases || []).map(normalizePurchase),
     lowStockItems: (raw.lowStockItems || []).map(normalizeItem),
     topItems: raw.topItems || [],
@@ -383,71 +372,51 @@ export const dashboardService = {
 };
 
 export const reportService = {
-    stockMovements: async (params: { from?: string; to?: string; search?: string }): Promise<StockMovementReport> =>
-      (await api.get<Raw>(`/reports/stock-movements${queryString(normalizeParams(params))}`)).data as StockMovementReport,
-    dayBook: async (params: { from?: string; to?: string }): Promise<DayBookReport> =>
-      (await api.get<Raw>(`/reports/daybook${queryString(normalizeParams(params))}`)).data as DayBookReport,
-    salesPurchases: async (params: { from?: string; to?: string }): Promise<SalesPurchaseAnalytics> =>
-      (await api.get<Raw>(`/reports/sales-purchases${queryString(normalizeParams(params))}`)).data as SalesPurchaseAnalytics,
+  stockMovements: async (params: { from?: string; to?: string; search?: string }): Promise<StockMovementReport> =>
+    (await api.get<Raw>(`/reports/stock-movements${queryString(normalizeParams(params))}`)).data as StockMovementReport,
+  dayBook: async (params: { from?: string; to?: string }): Promise<DayBookReport> =>
+    (await api.get<Raw>(`/reports/daybook${queryString(normalizeParams(params))}`)).data as DayBookReport,
+  salesPurchases: async (params: { from?: string; to?: string }): Promise<SalesPurchaseAnalytics> =>
+    (await api.get<Raw>(`/reports/sales-purchases${queryString(normalizeParams(params))}`)).data as SalesPurchaseAnalytics,
   cashBook: async (params: { from?: string; to?: string; paymentMode?: string }): Promise<CashBookReport> =>
     (await api.get<Raw>(`/reports/cashbook${queryString(normalizeParams(params))}`)).data as CashBookReport,
-  dashboard: async (params: { from?: string; to?: string }) => normalizeDashboard((await api.get<Raw>(`/reports/dashboard${queryString(normalizeParams(params))}`)).data, true),
   gstr1: async (params: { from?: string; to?: string }): Promise<GstReportRow[]> => {
     const raw = (await api.get<Raw>(`/reports/gstr1${queryString(normalizeParams(params))}`)).data;
-    const invoices = [...(raw.b2b || []), ...(raw.b2c || [])];
-    return invoices.flatMap((invoice: Raw) => (invoice.items || []).map((line: Raw): GstReportRow => {
-      const rate = line.gstRate || 0;
-      const tax = r2((line.taxableAmount || 0) * rate / 100);
-      const intra = invoice.gstType === 'INTRA' || invoice.gstType === 'INTRA_STATE';
-      return {
-        gstin: invoice.gstin || undefined,
-        partyName: invoice.customerName || 'Walk-in customer',
+    return [...(raw.b2b || []), ...(raw.b2c || [])].flatMap((invoice: Raw) =>
+      (invoice.rates || []).map((rate: Raw): GstReportRow => ({
+        id: `${invoice.id}-${rate.gstRate}`,
+        invoiceId: invoice.id,
         invoiceNumber: invoice.invoiceNumber,
         invoiceDate: invoice.invoiceDate,
         invoiceValue: invoice.grandTotal,
-        taxableAmount: line.taxableAmount || 0,
-        gstRate: rate,
-        cgst: intra ? r2(tax / 2) : 0,
-        sgst: intra ? tax - r2(tax / 2) : 0,
-        igst: intra ? 0 : tax,
-        placeOfSupply: invoice.placeOfSupply || undefined,
-      };
-    }));
+        partyName: invoice.customerName,
+        gstin: invoice.gstin || undefined,
+        placeOfSupply: placeOfSupply(invoice.placeOfSupply),
+        gstRate: rate.gstRate,
+        taxable: rate.taxableAmount,
+        cgst: rate.cgstAmount,
+        sgst: rate.sgstAmount,
+        igst: rate.igstAmount,
+      })),
+    );
   },
   gstr3b: async (params: { from?: string; to?: string }): Promise<Gstr3bData> => {
     const raw = (await api.get<Raw>(`/reports/gstr3b${queryString(normalizeParams(params))}`)).data;
-    const outward = raw.outwardSupplies || {}, input = raw.eligibleInputTaxCredit || {}, net = raw.netTaxLiability || {};
-    return {
-      outwardTaxable: outward.taxableAmount || 0,
-      outwardTax: outward.totalGst || 0,
-      inwardTaxable: input.taxableAmount || 0,
-      inputTaxCredit: input.totalGst || 0,
-      cgst: outward.cgstAmount || 0,
-      sgst: outward.sgstAmount || 0,
-      igst: outward.igstAmount || 0,
-      netTaxPayable: net.totalGst || 0,
-    };
+    const totals = (tax: Raw = {}): TaxTotals => ({
+      taxable: tax.taxableAmount || 0, cgst: tax.cgstAmount || 0, sgst: tax.sgstAmount || 0, igst: tax.igstAmount || 0, total: tax.totalGst || 0,
+    });
+    return { sales: totals(raw.outwardSupplies), purchases: totals(raw.eligibleInputTaxCredit), net: totals(raw.netTaxLiability) };
   },
-  stock: async (params: { from?: string; to?: string; search?: string }): Promise<StockReportRow[]> => {
+  /** Every item sold at the moment, and any other that still has stock or moved in these dates. */
+  stock: async (params: { from?: string; to?: string }): Promise<StockReportRow[]> => {
     const raw = (await api.get<Raw>(`/reports/stock${queryString(normalizeParams(params))}`)).data;
-    return (raw.items || []).filter((item: Raw) => matchesSearch([item.name, item.sku, item.hsnCode, item.barcode], params.search)).map((item: Raw) => ({
-      item: normalizeItem(item), closingStock: item.stock || 0, stockValue: item.stockValue || 0,
-      openingStock: item.openingStock, stockIn: item.stockIn, stockOut: item.stockOut,
-    }));
-  },
-  stockValuation: async (search?: string): Promise<StockValuationData> => {
-    const raw = (await api.get<Raw>('/reports/stock')).data;
-    const items = (raw.items || []).filter((item: Raw) => matchesSearch([item.name, item.description, item.sku, item.hsnCode, item.barcode, item.brand, item.category, item.stock, item.stockValue, item.purchasePrice, item.sellingPrice, item.mrp], search)).map((item: Raw): StockReportRow => ({
-      item: normalizeItem(item), closingStock: item.stock || 0, stockValue: item.stockValue || 0,
-      retailValue: item.retailValue || 0,
-    }));
-    return {
-      items,
-      totalItems: raw.totalItems || 0,
-      totalStockValue: raw.totalStockValue || 0,
-      totalRetailValue: raw.totalRetailValue || 0,
-      lowStockCount: raw.lowStockCount || 0,
-    };
+    return (raw.items || [])
+      .filter((item: Raw) => item.isActive || item.closingStock || item.openingStock || item.stockIn || item.stockOut)
+      .map((item: Raw): StockReportRow => ({
+        item: normalizeItem(item),
+        openingStock: item.openingStock, stockIn: item.stockIn, stockOut: item.stockOut, closingStock: item.closingStock,
+        stockValue: item.stockValue, retailValue: item.retailValue,
+      }));
   },
   profitLoss: async (params: { from?: string; to?: string }): Promise<ProfitLossData> => {
     const raw = (await api.get<Raw>(`/reports/profit-loss${queryString(normalizeParams(params))}`)).data;
@@ -461,45 +430,22 @@ export const reportService = {
     };
   },
 };
+/** Customers carry a state code or a state name. Returns want both: "27-Maharashtra". */
+function placeOfSupply(value?: string | null) {
+  const state = STATES.find(({ code, name }) => code === value || name.toLowerCase() === value?.toLowerCase());
+  return state ? `${state.code}-${state.name}` : value || '';
+}
 
-export const customerLedgerService = {
-  get: async (id: string, params?: { from?: string; to?: string }) => {
-    const raw = (await api.get<Raw>(`/customers/${id}/statement${queryString(normalizeParams(params || {}))}`)).data;
-    return (raw.entries || []).map((entry: Raw, index: number) => ({
-      id: entry.id || `${entry.reference || 'entry'}-${entry.date}-${index}`,
-      date: entry.date, description: entry.description, reference: entry.reference,
-      debit: entry.debit || 0, credit: entry.credit || 0, balance: entry.balance,
-    })) as Array<{ id: string; date: string; description: string; reference?: string; debit: number; credit: number; balance?: number }>;
-  },
-  adjustCredit: async (id: string, payload: { amount: number; type: 'DEBIT' | 'CREDIT'; notes: string; date: string }) => {
-    await api.post(`/customers/${id}/adjust-credit`, {
-      amount: payload.type === 'CREDIT' ? -Math.abs(payload.amount) : Math.abs(payload.amount),
-      notes: payload.notes, paymentDate: payload.date,
-    });
-  },
-};
-
-export const supplierLedgerService = {
-  get: async (id: string) => {
-    const raw = (await api.get<Raw>(`/suppliers/${id}/statement`)).data;
-    return (raw.entries || []).map((entry: Raw, index: number) => ({
-      id: entry.id || `${entry.reference || 'entry'}-${entry.date}-${index}`,
-      date: entry.date, description: entry.description, reference: entry.reference,
-      debit: entry.debit || 0, credit: entry.credit || 0, balance: entry.balance,
-    })) as Array<{ id: string; date: string; description: string; reference?: string; debit: number; credit: number; balance?: number }>;
+export const statementService = {
+  get: async (kind: PartyKind, id: string, params: { from?: string; to?: string } = {}) =>
+    (await api.get<Statement>(`/${kind}s/${id}/statement${queryString(normalizeParams(params))}`)).data,
+  /** A positive amount adds to what is owed, a negative one takes it off. */
+  adjust: async (kind: PartyKind, id: string, payload: { amount: number; notes: string; paymentDate: string }) => {
+    await api.post(`/${kind}s/${id}/adjust-credit`, payload);
   },
 };
 
 export const backupService = {
   export: async () => (await api.get<Blob>('/backup/export', { responseType: 'blob' })).data,
-  import: async (file: File) => {
-    const parsed = JSON.parse(await file.text()) as Raw;
-    const backup = parsed.backup || parsed.data?.backup || parsed.data || parsed;
-    return (await api.post<{ message: string }>('/backup/import', { confirm: true, backup }, { timeout: 120000 })).data;
-  },
+  restore: async (backup: Record<string, unknown>) => (await api.post<{ message: string }>('/backup/import', { confirm: true, backup }, { timeout: 120000 })).data,
 };
-
-export function asRows<T>(value: T[] | { items: T[] } | undefined): T[] {
-  if (!value) return [];
-  return Array.isArray(value) ? value : value.items || [];
-}

@@ -4,111 +4,99 @@ import { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useMutation } from '@tanstack/react-query';
-import { ArrowLeft, LockKeyhole } from 'lucide-react';
 import { AuthShell } from '@/components/auth-shell';
-import { Alert, Button, Input } from '@/components/ui';
+import { PasswordInput, passwordProblem, PasswordRules } from '@/components/password';
+import { Alert, Button, ButtonLink, Skeleton } from '@/components/ui';
 import { authService } from '@/lib/services';
 import { getErrorMessage } from '@/lib/errors';
 
 function ResetPasswordForm() {
-  const token = useSearchParams().get('token') || '';
+  const params = useSearchParams();
+  // Kept in memory, because the address is cleaned straight away so the link doesn't stay in the history.
+  const [token] = useState(() => params.get('token') || '');
+  const [password, setPassword] = useState('');
+  const [confirmation, setConfirmation] = useState('');
+  const [errors, setErrors] = useState<{ password?: string; confirmation?: string }>({});
+  const mutation = useMutation({ mutationFn: authService.resetPassword });
   useEffect(() => {
     if (token) window.history.replaceState(null, '', '/reset-password');
   }, [token]);
-  const [password, setPassword] = useState('');
-  const [confirmation, setConfirmation] = useState('');
-  const [validationError, setValidationError] = useState('');
-  const mutation = useMutation({ mutationFn: authService.resetPassword });
-  return (
-    <>
-      {mutation.data && (
+
+  if (mutation.data) {
+    return (
+      <>
         <Alert variant="success" title="Password updated">
           {mutation.data.message}
         </Alert>
-      )}
-      {!mutation.data && mutation.error && (
-        <Alert variant="danger">{getErrorMessage(mutation.error, 'This recovery link is invalid or expired.')}</Alert>
-      )}
-      {!token && (
-        <Alert variant="warning" title="Recovery link missing">
-          Open the full link from your email, or request a new one.
+        <ButtonLink href="/login" size="lg" className="w-full">
+          Sign in
+        </ButtonLink>
+      </>
+    );
+  }
+  if (!token) {
+    return (
+      <>
+        <Alert variant="warning" title="This link is not complete">
+          Open the full link from your email, or ask for a new one.
+        </Alert>
+        <ButtonLink href="/forgot-password" size="lg" className="w-full">
+          Send a new link
+        </ButtonLink>
+      </>
+    );
+  }
+  return (
+    <>
+      {mutation.error && (
+        <Alert variant="danger">
+          {getErrorMessage(mutation.error, 'This link has expired or was already used.')}{' '}
+          <Link href="/forgot-password" className="text-link">
+            Send a new link
+          </Link>
         </Alert>
       )}
-      {!mutation.data && token && (
-        <form
-          className="space-y-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (password !== confirmation) {
-              setValidationError('The passwords do not match.');
-              return;
-            }
-            if (
-              !/[a-z]/.test(password) ||
-              !/[A-Z]/.test(password) ||
-              !/[0-9]/.test(password) ||
-              password.length < 8 ||
-              password.length > 128
-            ) {
-              setValidationError('Use 8–128 characters with a lowercase letter, uppercase letter, and number.');
-              return;
-            }
-            setValidationError('');
-            mutation.mutate({ token, newPassword: password });
-          }}
-        >
-          <p className="font-body text-body-sm leading-5 text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            Choose a new password. It must be at least 8 characters and include uppercase, lowercase, and a number.
-          </p>
-          <Input
-            label="New password"
-            type="password"
-            autoComplete="new-password"
-            required
-            maxLength={128}
-            className="rounded-full"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            leftIcon={<LockKeyhole className="h-4 w-4" />}
-          />
-          <Input
-            label="Confirm new password"
-            type="password"
-            autoComplete="new-password"
-            required
-            maxLength={128}
-            className="rounded-full"
-            value={confirmation}
-            onChange={(event) => setConfirmation(event.target.value)}
-            leftIcon={<LockKeyhole className="h-4 w-4" />}
-          />
-          {validationError && <Alert variant="warning">{validationError}</Alert>}
-          <Button type="submit" size="lg" loading={mutation.isPending} className="w-full">
-            Set new password
-          </Button>
-        </form>
-      )}
-      <Link
-        href="/login"
-        className="mt-2 flex items-center justify-center gap-2 font-label text-label-lg text-light-primary dark:text-dark-primary hover:underline"
+      <form
+        className="space-y-5"
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          const problem = passwordProblem(password);
+          const mismatch = !problem && password !== confirmation ? 'The passwords do not match.' : undefined;
+          setErrors({ password: problem, confirmation: mismatch });
+          if (!problem && !mismatch) mutation.mutate({ token, newPassword: password });
+        }}
       >
-        <ArrowLeft className="h-3.5 w-3.5" />
-        Back to sign in
-      </Link>
+        <PasswordInput label="New password" autoComplete="new-password" autoFocus className="h-11" value={password} error={errors.password} onChange={(event) => setPassword(event.target.value)} />
+        <PasswordRules value={password} />
+        <PasswordInput
+          label="Confirm new password"
+          autoComplete="new-password"
+          className="h-11"
+          value={confirmation}
+          error={errors.confirmation}
+          onChange={(event) => setConfirmation(event.target.value)}
+        />
+        <Button type="submit" size="lg" loading={mutation.isPending} className="w-full">
+          Save new password
+        </Button>
+      </form>
     </>
   );
 }
 
 export default function ResetPasswordPage() {
   return (
-    <AuthShell mode="recovery">
-      <Suspense
-        fallback={
-          <div className="py-12 text-center font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            Loading recovery link…
-          </div>
-        }
-      >
+    <AuthShell
+      title="Choose a new password"
+      description="You will be signed out on every device and can then sign in with the new password."
+      footer={
+        <Link href="/login" className="text-link">
+          Back to sign in
+        </Link>
+      }
+    >
+      <Suspense fallback={<Skeleton className="h-64 w-full" />}>
         <ResetPasswordForm />
       </Suspense>
     </AuthShell>

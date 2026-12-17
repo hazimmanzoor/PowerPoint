@@ -232,23 +232,23 @@ await check('Backup round trip preserves orders, converted links, and order sequ
     method: 'POST', expected: [200, 201],
     body: { customerId: after.customers[0].id, orderDate, gstType: 'INTRA', status: 'DRAFT', discount: 0, items: [{ itemId: after.items[0].id, quantity: 1, rate: 100, discount: 0, gstRate: 18 }] },
   })).order;
-  assert.equal(next.orderNumber, 'SO-000002');
+  assert.equal(next.orderNumber, 'SO-000003');
   const another = (await call('/sales-orders', {
     method: 'POST', expected: [200, 201],
     body: { customerId: after.customers[0].id, orderDate, gstType: 'INTRA', status: 'DRAFT', discount: 0, items: [{ itemId: after.items[0].id, quantity: 1, rate: 100, discount: 0, gstRate: 18 }] },
   })).order;
-  assert.equal(another.orderNumber, 'SO-000003');
+  assert.equal(another.orderNumber, 'SO-000004');
   assert.notEqual(next.id, another.id);
   const nextPurchase = (await call('/purchase-orders', {
     method: 'POST', expected: [200, 201],
     body: { supplierId: after.suppliers[0].id, orderDate, gstType: 'INTRA', status: 'DRAFT', discount: 0, items: [{ itemId: after.items[0].id, quantity: 1, rate: 50, discount: 0, gstRate: 18 }] },
   })).order;
-  assert.equal(nextPurchase.orderNumber, 'PO-000002');
+  assert.equal(nextPurchase.orderNumber, 'PO-000003');
   const anotherPurchase = (await call('/purchase-orders', {
     method: 'POST', expected: [200, 201],
     body: { supplierId: after.suppliers[0].id, orderDate, gstType: 'INTRA', status: 'DRAFT', discount: 0, items: [{ itemId: after.items[0].id, quantity: 1, rate: 50, discount: 0, gstRate: 18 }] },
   })).order;
-  assert.equal(anotherPurchase.orderNumber, 'PO-000003');
+  assert.equal(anotherPurchase.orderNumber, 'PO-000004');
   assert.notEqual(nextPurchase.id, anotherPurchase.id);
 });
 

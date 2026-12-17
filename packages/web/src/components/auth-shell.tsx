@@ -1,65 +1,54 @@
 'use client';
 
-import { ReactNode } from 'react';
+import type { ReactNode } from 'react';
+import Link from 'next/link';
 import { Moon, Sun } from 'lucide-react';
-import { LiquidBackdrop } from './liquid-backdrop';
-import { BrandEmblem } from './brand-emblem';
+import { BrandMark } from './brand-emblem';
+import { SampleInvoice } from './sample-invoice';
+import { buttonClass } from './ui';
 import { useStore } from '@/lib/store';
 
-export function AuthShell({
-  children,
-  mode,
-}: {
-  children: ReactNode;
-  mode: 'login' | 'register' | 'recovery';
-}) {
+/** Frame for signing in, registering and recovering a password. */
+export function AuthShell({ title, description, children, footer }: { title: string; description?: ReactNode; children: ReactNode; footer?: ReactNode }) {
   const { theme, setTheme } = useStore();
-  const subtitle =
-    mode === 'login'
-      ? 'Sign in to your GST billing & inventory workspace'
-      : mode === 'register'
-        ? 'Set up your shop and owner account in a minute'
-        : 'Securely regain access to your workspace';
-
   return (
-    <main className="auth-layout relative flex min-h-screen items-center justify-center p-gutter-md sm:p-gutter-lg">
-      <LiquidBackdrop />
+    <div className="grid min-h-[100dvh] bg-canvas lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
+      <aside className="sticky top-0 hidden h-[100dvh] flex-col overflow-hidden bg-nav px-12 pt-12 text-nav-ink lg:flex xl:px-16">
+        <Link href="/" className="inline-flex items-center gap-3 self-start rounded focus-visible:outline-nav-ink">
+          <BrandMark size={36} />
+          <span className="font-display text-xl">Power Point</span>
+        </Link>
+        <p className="text-balance mt-[min(6rem,10vh)] max-w-lg font-display text-[2.5rem] leading-[1.1] tracking-[-0.01em] xl:text-5xl xl:leading-[1.08]">Every wire, switch and rupee accounted for.</p>
+        <p className="mt-5 max-w-md text-15 leading-6 text-nav-muted">GST billing, stock and customer accounts for electrical shops.</p>
+        <div className="min-h-12 flex-1" />
+        {/* Runs off the bottom edge on purpose, like a bill still coming out of the printer. */}
+        <SampleInvoice className="-mb-14 shrink-0" />
+      </aside>
 
-      <button
-        type="button"
-        aria-label="Toggle color theme"
-        onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-        className="fixed right-4 top-4 z-30 inline-flex h-10 w-10 items-center justify-center rounded-full bg-light-surface-container-lowest/45 dark:bg-dark-surface-container-low/55 backdrop-blur-2xl border border-light-surface-container-lowest/60 dark:border-dark-on-surface/15 text-light-on-surface dark:text-dark-on-surface shadow-sm transition hover:scale-105"
-      >
-        {theme === 'dark' ? <Sun className="h-[18px] w-[18px]" /> : <Moon className="h-[18px] w-[18px]" />}
-      </button>
-
-      <div className="w-full max-w-md">
-        <section className="glass-panel p-gutter-lg sm:p-gutter-xl shadow-[0_24px_60px_-12px_rgba(0,27,62,0.20)] dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.55)] flex flex-col gap-gutter-lg">
-          <header className="flex flex-col items-center text-center gap-gutter-sm">
-            <BrandEmblem
-              alt="Power Point Electricals"
-              width={56}
-              height={56}
-              className="h-12 w-12 sm:h-14 sm:w-14 rounded-lg object-cover shadow-md"
-            />
-            <div>
-              <h1 className="font-display text-headline-lg-mobile sm:text-headline-lg text-light-on-surface dark:text-dark-on-surface">
-                Power Point
-              </h1>
-              <p className="font-body text-body-sm sm:text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant mt-1">
-                {subtitle}
-              </p>
-            </div>
-          </header>
-
-          {children}
-        </section>
-
-        <p className="mt-5 text-center font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-          © {new Date().getFullYear()} Power Point Electricals · Multi-tenant GST &amp; POS
-        </p>
-      </div>
-    </main>
+      <main className="flex min-w-0 flex-col">
+        <div className="safe-top bg-nav lg:hidden">
+          <Link href="/" className="flex h-16 items-center gap-3 px-5 text-nav-ink focus-visible:outline-nav-ink sm:px-8">
+            <BrandMark size={30} />
+            <span className="font-display text-lg">Power Point</span>
+          </Link>
+        </div>
+        <div className="flex flex-1 flex-col px-5 py-10 sm:px-8 lg:py-12">
+          <button
+            type="button"
+            aria-label={theme === 'dark' ? 'Use light theme' : 'Use dark theme'}
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            className={buttonClass('ghost', 'icon', 'hidden self-end lg:inline-flex')}
+          >
+            {theme === 'dark' ? <Sun className="h-[18px] w-[18px]" /> : <Moon className="h-[18px] w-[18px]" />}
+          </button>
+          <div className="mx-auto w-full max-w-[26rem] flex-1 animate-enter lg:content-center lg:pb-14">
+            <h1 className="font-display text-[2rem] font-medium leading-[1.12] tracking-[-0.01em] text-ink sm:text-[2.375rem]">{title}</h1>
+            {description && <p className="mt-3 text-15 leading-6 text-ink-2">{description}</p>}
+            <div className="mt-8 space-y-6">{children}</div>
+            {footer && <p className="mt-8 border-t border-line pt-6 text-sm text-ink-2">{footer}</p>}
+          </div>
+        </div>
+      </main>
+    </div>
   );
 }

@@ -1,56 +1,134 @@
 'use client';
 
-import { useEffect } from 'react';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ReceiptIndianRupee } from 'lucide-react';
-import { Button, Input, Modal, Select } from '@/components/ui';
-import { expenseService } from '@/lib/services';
-import { asNumber, getId, toDateInput } from '@/lib/utils';
+import { useEffect, useState, type FormEvent } from 'react';
+import { PaymentModes } from './bill-parts';
+import { Alert, Button, Input, Modal, NumberField, Select } from './ui';
+import { EXPENSE_CATEGORIES } from '@/lib/constants';
 import { getErrorMessage } from '@/lib/errors';
+import { useRefreshData } from '@/lib/hooks';
+import { expenseService } from '@/lib/services';
 import { useStore } from '@/lib/store';
-import type { Expense } from '@/lib/types';
+import { formatCurrency, getId, toDateInput, today } from '@/lib/utils';
+import type { Expense, PaymentMode } from '@/lib/types';
 
-export const EXPENSE_CATEGORIES = [
-  { value: 'RENT', label: 'Rent' }, { value: 'SALARY', label: 'Salary & wages' },
-  { value: 'UTILITIES', label: 'Utilities' }, { value: 'ELECTRICITY', label: 'Electricity' },
-  { value: 'INTERNET', label: 'Internet' }, { value: 'TRANSPORT', label: 'Transport & freight' },
-  { value: 'MARKETING', label: 'Marketing' }, { value: 'MAINTENANCE', label: 'Repairs & maintenance' },
-  { value: 'OFFICE_SUPPLIES', label: 'Office supplies' }, { value: 'PROFESSIONAL_FEES', label: 'Professional fees' },
-  { value: 'TAXES', label: 'Taxes' }, { value: 'INSURANCE', label: 'Insurance' }, { value: 'OTHER', label: 'Other' },
-] as const;
-const schema = z.object({
-  title: z.string().trim().min(2, 'Expense title is required'), category: z.enum(EXPENSE_CATEGORIES.map((category) => category.value) as [string, ...string[]]),
-  amount: z.coerce.number().positive('Amount must be greater than zero'), expenseDate: z.string().min(1, 'Expense date is required'),
-  vendor: z.string().optional(), paymentMode: z.enum(['CASH', 'UPI', 'CARD', 'BANK_TRANSFER', 'CHEQUE', 'OTHER']), reference: z.string().optional(),
+interface ExpenseValues {
+  title: string;
+  category: string;
+  amount: number;
+  expenseDate: string;
+  vendor: string;
+  paymentMode: PaymentMode;
+  reference: string;
+}
+const startFrom = (expense?: Expense | null): ExpenseValues => ({
+  title: expense?.title || '',
+  category: expense?.category || '',
+  amount: expense?.amount || 0,
+  expenseDate: expense ? toDateInput(expense.expenseDate) : today(),
+  vendor: expense?.vendor || '',
+  paymentMode: expense?.paymentMode || 'CASH',
+  reference: expense?.reference || '',
 });
-type FormInput = z.input<typeof schema>;
-type Values = z.output<typeof schema>;
-const defaults: Values = { title: '', category: 'RENT', amount: 0, expenseDate: toDateInput(), vendor: '', paymentMode: 'CASH', reference: '' };
+
 export function ExpenseFormModal({ open, onClose, expense }: { open: boolean; onClose: () => void; expense?: Expense | null }) {
-  const queryClient = useQueryClient(), notify = useStore((state) => state.notify);
-  const { register, handleSubmit, reset, formState: { errors } } = useForm<FormInput, any, Values>({ resolver: zodResolver(schema), defaultValues: defaults });
+  const notify = useStore((state) => state.notify);
+  const refresh = useRefreshData();
+  const [values, setValues] = useState(() => startFrom(expense));
+  const [errors, setErrors] = useState<Partial<Record<keyof ExpenseValues | 'form', string>>>({});
+  const [saving, setSaving] = useState(false);
   useEffect(() => {
     if (!open) return;
-    const category = EXPENSE_CATEGORIES.some((item) => item.value === expense?.category) ? expense!.category : 'OTHER';
-    reset(expense ? { title: expense.title, category, amount: expense.amount, expenseDate: toDateInput(expense.expenseDate), vendor: expense.vendor || '', paymentMode: expense.paymentMode, reference: expense.reference || '' } : defaults);
-  }, [open, expense, reset]);
-  const mutation = useMutation({
-    mutationFn: (values: Values) => { const payload = { ...values, amount: asNumber(values.amount) }; return expense ? expenseService.update(getId(expense), payload) : expenseService.create(payload); },
-    onSuccess: () => { notify({ title: `Expense ${expense ? 'updated' : 'recorded'}`, type: 'success' }); queryClient.invalidateQueries({ queryKey: ['expenses'] }); queryClient.invalidateQueries({ queryKey: ['reports'] }); onClose(); },
-    onError: (error) => notify({ title: 'Could not save expense', message: getErrorMessage(error), type: 'error' }),
-  });
-  return <Modal open={open} onClose={onClose} title={expense ? 'Edit expense' : 'Record expense'} description="Classify operating costs for an accurate profit and loss report." size="lg" footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button loading={mutation.isPending} onClick={handleSubmit((values) => mutation.mutate(values))} leftIcon={<ReceiptIndianRupee className="h-4 w-4" />}>{expense ? 'Save changes' : 'Record expense'}</Button></>}>
-    <form className="grid gap-4 sm:grid-cols-2" onSubmit={handleSubmit((values) => mutation.mutate(values))}>
-      <Input label="Expense description" required placeholder="e.g. September shop rent" containerClassName="sm:col-span-2" error={errors.title?.message} {...register('title')} />
-      <Select label="Category" required error={errors.category?.message} {...register('category')} options={EXPENSE_CATEGORIES.map((category) => ({ value: category.value, label: category.label }))} />
-      <Input label="Amount (₹)" type="number" min="0.01" step="any" required error={errors.amount?.message} {...register('amount')} />
-      <Input label="Expense date" type="date" required error={errors.expenseDate?.message} {...register('expenseDate')} />
-      <Input label="Vendor / payee" placeholder="Person or business paid" error={errors.vendor?.message} {...register('vendor')} />
-      <Select label="Payment mode" {...register('paymentMode')} options={[{ value: 'CASH', label: 'Cash' }, { value: 'UPI', label: 'UPI' }, { value: 'CARD', label: 'Card' }, { value: 'BANK_TRANSFER', label: 'Bank transfer' }, { value: 'CHEQUE', label: 'Cheque' }, { value: 'OTHER', label: 'Other' }]} />
-      <Input label="Reference" placeholder="Receipt or transaction no." error={errors.reference?.message} {...register('reference')} />
-    </form>
-  </Modal>;
+    setValues(startFrom(expense));
+    setErrors({});
+    setSaving(false);
+  }, [open, expense]);
+  const set = (patch: Partial<ExpenseValues>) => {
+    setValues((current) => ({ ...current, ...patch }));
+    setErrors({});
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (saving) return;
+    const problems = {
+      ...(values.title.trim() ? {} : { title: 'Say what the money was spent on.' }),
+      ...(values.category ? {} : { category: 'Choose a category.' }),
+      ...(values.amount > 0 ? {} : { amount: 'Enter an amount.' }),
+      ...(values.expenseDate ? {} : { expenseDate: 'Enter a date.' }),
+    };
+    if (Object.keys(problems).length) return setErrors(problems);
+    setSaving(true);
+    try {
+      const payload = { ...values, title: values.title.trim(), vendor: values.vendor.trim(), reference: values.reference.trim() };
+      await (expense ? expenseService.update(getId(expense), payload) : expenseService.create(payload));
+      notify({ title: expense ? 'Expense updated' : 'Expense recorded', message: `${payload.title} · ${formatCurrency(payload.amount)}`, type: 'success' });
+      void refresh();
+      onClose();
+    } catch (error) {
+      setErrors({ form: getErrorMessage(error, 'This expense could not be saved.') });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={expense ? 'Edit expense' : 'Record expense'}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" form="expense-form" loading={saving}>
+            {expense ? 'Save changes' : 'Record expense'}
+          </Button>
+        </>
+      }
+    >
+      <form id="expense-form" noValidate onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+        <Input
+          label="Description"
+          placeholder="For example, December shop rent"
+          required
+          data-autofocus
+          maxLength={2000}
+          value={values.title}
+          onChange={(event) => set({ title: event.target.value })}
+          error={errors.title}
+          containerClassName="sm:col-span-2"
+        />
+        <Select label="Category" required value={values.category} onChange={(event) => set({ category: event.target.value })} error={errors.category}>
+          <option value="" disabled>
+            Choose a category
+          </option>
+          {EXPENSE_CATEGORIES.map((category) => (
+            <option key={category.value} value={category.value}>
+              {category.label}
+            </option>
+          ))}
+        </Select>
+        <NumberField money label="Amount" required value={values.amount} onChange={(amount) => set({ amount })} error={errors.amount} />
+        <Input label="Date" type="date" required value={values.expenseDate} onChange={(event) => set({ expenseDate: event.target.value })} error={errors.expenseDate} />
+        <Input label="Paid to (optional)" placeholder="Person or business" maxLength={200} value={values.vendor} onChange={(event) => set({ vendor: event.target.value })} />
+        <div className="sm:col-span-2">
+          <PaymentModes value={values.paymentMode} onChange={(paymentMode) => set({ paymentMode })} />
+        </div>
+        <Input
+          label="Reference (optional)"
+          placeholder="Bill or transaction number"
+          maxLength={100}
+          value={values.reference}
+          onChange={(event) => set({ reference: event.target.value })}
+          containerClassName="sm:col-span-2"
+        />
+        {errors.form && (
+          <div className="sm:col-span-2">
+            <Alert variant="danger">{errors.form}</Alert>
+          </div>
+        )}
+      </form>
+    </Modal>
+  );
 }

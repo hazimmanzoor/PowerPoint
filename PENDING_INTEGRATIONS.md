@@ -41,7 +41,7 @@ Detailed steps are in `DATABASE_INTEGRATION_TOMORROW.md` and `DEPLOYMENT_GUIDE.m
 - **Barcode label generation/printing:** scanning exists, but label generation and print-layout testing are pending.
 - **iOS/Android PWA installation:** manifest/icons exist; physical installation and forced-offline tests remain pending.
 - **Native full business app:** Expo handles authentication/shop identity only; full native workflows are not represented as complete.
-- **Appearance visual comparison:** five optional design presets and independent Light/Dark/System modes are implemented in source. Compare the updated pages against the 39-screen baseline after the main Docker stack is rebuilt.
+- **Appearance:** one design with Light, Dark, and System modes. It replaced the five design presets on 2026-12-17.
 
 ## Database-backed feature modules still pending
 
@@ -57,10 +57,6 @@ Detailed steps are in `DATABASE_INTEGRATION_TOMORROW.md` and `DEPLOYMENT_GUIDE.m
 
 ## Existing defects awaiting approval before modification
 
-- Outdated API test authentication and browser test selectors/setup/PDF assertions.
-- Saved-customer labels in daybook and stock-movement reports.
-- Stock-period report fields that are read by the UI but not supplied by the current snapshot endpoint.
-- Dashboard performance series derived from only eight recent sales instead of the full selected period.
 - Node engine review: frontend Docker uses Node 22 while `@zxing/library@0.23.0` declares Node `>=24`; build succeeded, but production alignment is unverified.
 
 These are documented in `EXISTING_PROJECT_AUDIT.md`, `FEATURE_DETECTION_REPORT.md`, and `TEST_REPORT.md`. They have not been silently changed.

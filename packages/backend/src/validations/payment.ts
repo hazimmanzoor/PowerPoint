@@ -1,5 +1,6 @@
 import { PartyType, PaymentDirection, PaymentMode } from "@prisma/client";
 import { z } from "zod";
+import { startOfDay } from "../utils/dates";
 import { nonNegativeMoney, objectId, optionalDate, optionalText, paginationQuery } from "./common";
 
 const paymentFields = z.object({
@@ -11,7 +12,7 @@ const paymentFields = z.object({
   direction: z.enum([PaymentDirection.RECEIPT, PaymentDirection.PAYMENT]).optional(),
   type: z.enum([PaymentDirection.RECEIPT, PaymentDirection.PAYMENT]).optional(),
   amount: nonNegativeMoney.refine((value) => value > 0, "Amount must be greater than zero"),
-  paymentDate: z.coerce.date().default(() => new Date()),
+  paymentDate: z.coerce.date().default(() => startOfDay()),
   paymentMode: z.enum(PaymentMode).default("CASH"),
   reference: z.string().trim().max(100).optional().nullable(),
   notes: optionalText,

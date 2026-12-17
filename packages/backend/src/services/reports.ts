@@ -1,8 +1,9 @@
 import { Prisma, type PaymentMode } from "@prisma/client";
 import { Decimal } from "decimal.js";
 import { prisma } from "../db";
-import { dateRange, startOfDay, startOfMonth } from "../utils/dates";
-import { decimal, money, number, type Numeric } from "../utils/money";
+import { dateRange, endOfDay, startOfDay, startOfMonth } from "../utils/dates";
+import { decimal, money, number, quantity, type Numeric } from "../utils/money";
+import { isLowStock } from "../utils/stock";
 
 const saleReportInclude = { customer: true, items: true } satisfies Prisma.SaleInclude;
 
@@ -91,7 +92,8 @@ function dailyRevenueSeries(sales: RevenueSeriesSale[]) {
     group.profit = group.profit.plus(decimal(sale.taxableAmount).minus(cogs));
     groups.set(key, group);
   }
-  return [...groups.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([, group]) => ({
+  return [...groups.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([date, group]) => ({
+    date,
     label: group.label,
     revenue: money(group.revenue).toNumber(),
     profit: money(group.profit).toNumber(),
@@ -100,19 +102,20 @@ function dailyRevenueSeries(sales: RevenueSeriesSale[]) {
 
 export async function dashboardReport(shopId: string, startDate?: Date, endDate?: Date, canSeeBillProfit = false) {
   const periodStart = startDate ?? startOfMonth();
-  const periodEnd = endDate ?? new Date();
+  const periodEnd = endDate ?? startOfDay();
+  const todayRange = dateRange(startOfDay(), startOfDay());
   const [{ totals, sales }, purchases, expenses, items, customers, suppliers, recentSales, recentPurchases, todayPurchases, today, month] = await Promise.all([
     dashboardSalesFinancials(shopId, periodStart, periodEnd),
     prisma.purchase.aggregate({ where: { shopId, status: "COMPLETED", billDate: dateRange(periodStart, periodEnd) }, _count: true, _sum: { grandTotal: true, balanceAmount: true } }),
     prisma.expense.aggregate({ where: { shopId, expenseDate: dateRange(periodStart, periodEnd) }, _count: true, _sum: { amount: true } }),
-    prisma.item.findMany({ where: { shopId, isActive: true }, select: { id: true, name: true, sku: true, hsnCode: true, unit: true, stock: true, lowStockThreshold: true, purchasePrice: true } }),
+    prisma.item.findMany({ where: { shopId }, select: { id: true, name: true, sku: true, hsnCode: true, unit: true, stock: true, lowStockThreshold: true, purchasePrice: true, isActive: true } }),
     prisma.customer.aggregate({ where: { shopId }, _count: true, _sum: { balance: true } }),
     prisma.supplier.aggregate({ where: { shopId }, _count: true, _sum: { balance: true } }),
     prisma.sale.findMany({ where: { shopId }, include: { customer: { select: { id: true, name: true } }, items: { select: { taxableAmount: true, purchasePrice: true, quantity: true } } }, orderBy: { createdAt: "desc" }, take: 8 }),
     prisma.purchase.findMany({ where: { shopId }, include: { supplier: { select: { id: true, name: true } } }, orderBy: { createdAt: "desc" }, take: 8 }),
-    prisma.purchase.aggregate({ where: { shopId, status: "COMPLETED", billDate: { gte: startOfDay(), lte: new Date() } }, _sum: { grandTotal: true } }),
-    prisma.sale.aggregate({ where: { shopId, status: "COMPLETED", invoiceDate: { gte: startOfDay(), lte: new Date() } }, _sum: { grandTotal: true } }),
-    prisma.sale.aggregate({ where: { shopId, status: "COMPLETED", invoiceDate: { gte: startOfMonth(), lte: new Date() } }, _sum: { grandTotal: true } }),
+    prisma.purchase.aggregate({ where: { shopId, status: "COMPLETED", billDate: todayRange }, _count: true, _sum: { grandTotal: true } }),
+    prisma.sale.aggregate({ where: { shopId, status: "COMPLETED", invoiceDate: todayRange }, _count: true, _sum: { grandTotal: true } }),
+    prisma.sale.aggregate({ where: { shopId, status: "COMPLETED", invoiceDate: dateRange(startOfMonth(), startOfDay()) }, _sum: { grandTotal: true } }),
   ]);
   const purchaseTotal = decimal(purchases._sum.grandTotal ?? 0);
   const expenseTotal = decimal(expenses._sum.amount ?? 0);
@@ -121,7 +124,8 @@ export async function dashboardReport(shopId: string, startDate?: Date, endDate?
     ...sale,
     ...(canSeeBillProfit ? { grossProfit: money(saleItems.reduce((sum, line) => sum.plus(decimal(line.taxableAmount).minus(decimal(line.purchasePrice).times(line.quantity))), new Decimal(0))) } : {}),
   }));
-  const lowStockItems = items.filter((item) => decimal(item.stock).lte(item.lowStockThreshold)).sort((a, b) => decimal(a.stock).minus(b.stock).toNumber());
+  const activeItems = items.filter((item) => item.isActive);
+  const lowStockItems = activeItems.filter(isLowStock).sort((a, b) => decimal(a.stock).minus(b.stock).toNumber());
   return {
     period: { startDate: periodStart, endDate: periodEnd },
     sales: roundedTotals(totals),
@@ -130,15 +134,18 @@ export async function dashboardReport(shopId: string, startDate?: Date, endDate?
     expenses: { count: expenses._count, total: money(expenseTotal) },
     profit: { gross: money(grossProfit), net: money(grossProfit.minus(expenseTotal)) },
     todaySales: money(today._sum.grandTotal ?? 0),
+    todaySalesCount: today._count,
     todayPurchases: money(todayPurchases._sum.grandTotal ?? 0),
+    todayPurchasesCount: todayPurchases._count,
     monthSales: money(month._sum.grandTotal ?? 0),
     customers: customers._count,
     suppliers: suppliers._count,
     customerOutstanding: customers._sum.balance ?? 0,
     supplierOutstanding: suppliers._sum.balance ?? 0,
     inventory: {
-      items: items.length,
-      units: money(items.reduce((sum, item) => sum.plus(item.stock), new Decimal(0))),
+      items: activeItems.length,
+      // Stock of an item that is no longer sold is still worth something, as in the stock report.
+      units: quantity(items.reduce((sum, item) => sum.plus(item.stock), new Decimal(0))),
       value: money(items.reduce((sum, item) => sum.plus(decimal(item.stock).times(item.purchasePrice)), new Decimal(0))),
       lowStockCount: lowStockItems.length,
     },
@@ -148,8 +155,23 @@ export async function dashboardReport(shopId: string, startDate?: Date, endDate?
   };
 }
 
+/** One line for each GST rate on an invoice, which is how GSTR-1 asks for it, with the tax exactly as it was billed. */
+function taxByRate(lines: Array<{ gstRate: Numeric; taxableAmount: Numeric; cgstAmount: Numeric; sgstAmount: Numeric; igstAmount: Numeric }>) {
+  const fields = ["taxableAmount", "cgstAmount", "sgstAmount", "igstAmount"] as const;
+  const rates = new Map<number, Record<(typeof fields)[number], Decimal>>();
+  for (const line of lines) {
+    const rate = number(line.gstRate);
+    const total = rates.get(rate);
+    rates.set(rate, Object.fromEntries(fields.map((field) => [field, decimal(line[field]).plus(total?.[field] ?? 0)])) as Record<(typeof fields)[number], Decimal>);
+  }
+  return [...rates.entries()].sort(([a], [b]) => a - b).map(([gstRate, total]) => ({ gstRate, ...roundedTotals(total) }));
+}
+
 export async function gstr1Report(shopId: string, startDate?: Date, endDate?: Date) {
-  const { sales, totals } = await salesFinancials(shopId, startDate, endDate);
+  const [{ sales, totals }, shop] = await Promise.all([
+    salesFinancials(shopId, startDate, endDate),
+    prisma.shop.findUnique({ where: { id: shopId }, select: { state: true, stateCode: true } }),
+  ]);
   const invoices = sales.map((sale) => ({
     id: sale.id,
     invoiceNumber: sale.invoiceNumber,
@@ -157,7 +179,8 @@ export async function gstr1Report(shopId: string, startDate?: Date, endDate?: Da
     customerId: sale.customerId,
     customerName: sale.customer?.name ?? sale.customerName ?? "Walk-in customer",
     gstin: sale.customer?.gstin ?? null,
-    placeOfSupply: sale.customer?.stateCode ?? sale.customer?.state ?? null,
+    // Over the counter, the goods are supplied where the shop is.
+    placeOfSupply: sale.customer?.stateCode ?? sale.customer?.state ?? (sale.gstType === "INTRA" ? shop?.stateCode ?? shop?.state : null) ?? null,
     gstType: sale.gstType,
     taxableAmount: sale.taxableAmount,
     cgstAmount: sale.cgstAmount,
@@ -165,6 +188,7 @@ export async function gstr1Report(shopId: string, startDate?: Date, endDate?: Da
     igstAmount: sale.igstAmount,
     totalGst: sale.totalGst,
     grandTotal: sale.grandTotal,
+    rates: taxByRate(sale.items),
     items: sale.items.map((line) => ({ hsnCode: line.hsnCode, description: line.itemName, quantity: line.quantity, unit: line.unit, rate: line.rate, gstRate: line.gstRate, taxableAmount: line.taxableAmount })),
   }));
   return {
@@ -202,18 +226,20 @@ export async function gstr3bReport(shopId: string, startDate?: Date, endDate?: D
 }
 
 export async function stockReport(shopId: string, startDate?: Date, endDate?: Date) {
+  // Worked back from today's stock, so bills from before the period don't matter.
+  const since = startDate ? { gte: startDate } : undefined;
   const [items, sales, purchases] = await Promise.all([
     prisma.item.findMany({ where: { shopId }, orderBy: { name: "asc" } }),
     prisma.sale.findMany({
-      where: { shopId, status: "COMPLETED" },
+      where: { shopId, status: "COMPLETED", ...(since ? { invoiceDate: since } : {}) },
       select: { invoiceDate: true, items: { select: { itemId: true, quantity: true } } },
     }),
     prisma.purchase.findMany({
-      where: { shopId, status: "COMPLETED" },
+      where: { shopId, status: "COMPLETED", ...(since ? { billDate: since } : {}) },
       select: { billDate: true, items: { select: { itemId: true, quantity: true } } },
     }),
   ]);
-  const periodEnd = endDate ?? new Date();
+  const periodEnd = endOfDay(endDate ?? startOfDay());
   const movementTotals = new Map<string, { stockIn: Decimal; stockOut: Decimal; afterPeriod: Decimal }>();
   const addMovement = (itemId: string | null, date: Date, quantity: Decimal, direction: "IN" | "OUT") => {
     if (!itemId) return;
@@ -233,13 +259,13 @@ export async function stockReport(shopId: string, startDate?: Date, endDate?: Da
     const openingStock = closingStock.minus(movement.stockIn).plus(movement.stockOut);
     return {
       ...item,
-      openingStock: money(openingStock),
-      stockIn: money(movement.stockIn),
-      stockOut: money(movement.stockOut),
-      closingStock: money(closingStock),
+      openingStock: quantity(openingStock),
+      stockIn: quantity(movement.stockIn),
+      stockOut: quantity(movement.stockOut),
+      closingStock: quantity(closingStock),
       stockValue: money(closingStock.times(item.purchasePrice)),
       retailValue: money(closingStock.times(item.sellingPrice)),
-      lowStock: decimal(item.stock).lte(item.lowStockThreshold),
+      lowStock: item.isActive && isLowStock(item),
     };
   });
   return {
@@ -247,7 +273,7 @@ export async function stockReport(shopId: string, startDate?: Date, endDate?: Da
     basis: "Opening/closing quantities are reconstructed from current stock and retained completed sale/purchase lines. Manual adjustments, transfers, returns, and deleted historical documents are not represented; current item prices are used for valuation. Low-stock status is the current on-hand snapshot.",
     items: valued,
     totalItems: valued.length,
-    totalUnits: money(valued.reduce((sum, item) => sum.plus(item.closingStock), new Decimal(0))),
+    totalUnits: quantity(valued.reduce((sum, item) => sum.plus(item.closingStock), new Decimal(0))),
     totalStockValue: money(valued.reduce((sum, item) => sum.plus(item.stockValue), new Decimal(0))),
     totalRetailValue: money(valued.reduce((sum, item) => sum.plus(item.retailValue), new Decimal(0))),
     lowStockCount: valued.filter((item) => item.lowStock).length,
@@ -275,6 +301,16 @@ export async function profitLossReport(shopId: string, startDate?: Date, endDate
   };
 }
 
+const paymentParties = {
+  customer: { select: { name: true } },
+  supplier: { select: { name: true } },
+  sale: { select: { customerName: true } },
+} satisfies Prisma.PaymentInclude;
+
+/** Who a payment came from or went to. A counter sale has no customer record, only perhaps a name on the bill. */
+const partyOf = (payment: Prisma.PaymentGetPayload<{ include: typeof paymentParties }>) =>
+  payment.customer?.name || payment.supplier?.name || payment.sale?.customerName || "Walk-in customer";
+
 export async function cashBookReport(shopId: string, startDate?: Date, endDate?: Date, paymentMode?: PaymentMode) {
   const range = dateRange(startDate, endDate);
   const [payments, expenses] = await Promise.all([
@@ -285,7 +321,7 @@ export async function cashBookReport(shopId: string, startDate?: Date, endDate?:
         paymentMode: { not: "ADJUSTMENT", ...(paymentMode ? { equals: paymentMode } : {}) },
         ...(range ? { paymentDate: range } : {}),
       },
-      include: { customer: { select: { name: true } }, supplier: { select: { name: true } } },
+      include: paymentParties,
       orderBy: { paymentDate: "asc" },
     }),
     prisma.expense.findMany({
@@ -305,9 +341,8 @@ export async function cashBookReport(shopId: string, startDate?: Date, endDate?:
       direction: payment.direction as "RECEIPT" | "PAYMENT",
       kind: "TRANSACTION" as const,
       paymentMode: payment.paymentMode,
-      particulars: payment.direction === "RECEIPT"
-        ? `Receipt${payment.customer?.name ? ` from ${payment.customer.name}` : ""}`
-        : `Payment${payment.supplier?.name ? ` to ${payment.supplier.name}` : ""}`,
+      // Either side can do either: a supplier refunds the shop, and the shop refunds a customer.
+      particulars: `${payment.direction === "RECEIPT" ? "Receipt from" : "Payment to"} ${partyOf(payment)}`,
       reference: payment.reference || payment.paymentNumber,
       amount: payment.amount,
     })),
@@ -385,7 +420,7 @@ function aggregateTradeDocuments(documents: AnalyticsDocument[]) {
   return {
     totals: Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, value instanceof Decimal ? money(value).toNumber() : value])),
     parties: [...parties.values()].map((party) => ({ name: party.name, documents: party.documents, value: money(party.value).toNumber(), outstanding: money(party.outstanding).toNumber() })).sort((a, b) => b.value - a.value).slice(0, 20),
-    items: [...items.values()].map((item) => ({ name: item.name, quantity: money(item.quantity).toNumber(), value: money(item.value).toNumber() })).sort((a, b) => b.value - a.value).slice(0, 20),
+    items: [...items.values()].map((item) => ({ name: item.name, quantity: quantity(item.quantity).toNumber(), value: money(item.value).toNumber() })).sort((a, b) => b.value - a.value).slice(0, 20),
   };
 }
 
@@ -433,8 +468,8 @@ export async function dayBookReport(shopId: string, startDate?: Date, endDate?: 
   const [sales, purchases, payments, expenses] = await Promise.all([
     prisma.sale.findMany({ where: { shopId, status: "COMPLETED", ...(range ? { invoiceDate: range } : {}) }, select: { id: true, invoiceNumber: true, invoiceDate: true, customerName: true, customer: { select: { name: true } }, grandTotal: true }, orderBy: { invoiceDate: "asc" } }),
     prisma.purchase.findMany({ where: { shopId, status: "COMPLETED", ...(range ? { billDate: range } : {}) }, select: { id: true, billNumber: true, billDate: true, supplier: { select: { name: true } }, grandTotal: true }, orderBy: { billDate: "asc" } }),
-    prisma.payment.findMany({ where: { shopId, ...(range ? { paymentDate: range } : {}) }, include: { customer: { select: { name: true } }, supplier: { select: { name: true } } }, orderBy: { paymentDate: "asc" } }),
-    prisma.expense.findMany({ where: { shopId, ...(range ? { expenseDate: range } : {}) }, select: { id: true, expenseDate: true, category: true, description: true, vendor: true, amount: true, reference: true }, orderBy: { expenseDate: "asc" } }),
+    prisma.payment.findMany({ where: { shopId, ...(range ? { paymentDate: range } : {}) }, include: paymentParties, orderBy: { paymentDate: "asc" } }),
+    prisma.expense.findMany({ where: { shopId, ...(range ? { expenseDate: range } : {}) }, select: { id: true, expenseDate: true, category: true, description: true, vendor: true, amount: true, reference: true, paymentMode: true }, orderBy: { expenseDate: "asc" } }),
   ]);
   const entries = [
     ...sales.map((row) => ({ id: row.id, date: row.invoiceDate, type: "SALE" as const, reference: row.invoiceNumber, party: row.customer?.name || row.customerName || "Walk-in customer", paymentMode: null, amount: number(row.grandTotal) })),
@@ -443,10 +478,10 @@ export async function dayBookReport(shopId: string, startDate?: Date, endDate?: 
       id: row.id, date: row.paymentDate,
       type: row.direction === "ADJUSTMENT" ? "ADJUSTMENT" as const : row.direction === "RECEIPT" ? "RECEIPT" as const : "PAYMENT" as const,
       reference: row.reference || row.paymentNumber,
-      party: row.customer?.name || row.supplier?.name || "Account adjustment",
+      party: partyOf(row),
       paymentMode: row.paymentMode, amount: number(row.amount),
     })),
-    ...expenses.map((row) => ({ id: row.id, date: row.expenseDate, type: "EXPENSE" as const, reference: row.reference || undefined, party: row.vendor || row.description || `${row.category.replaceAll("_", " ")} expense`, paymentMode: null, amount: number(row.amount) })),
+    ...expenses.map((row) => ({ id: row.id, date: row.expenseDate, type: "EXPENSE" as const, reference: row.reference || undefined, party: row.vendor || row.description || `${row.category.replaceAll("_", " ")} expense`, paymentMode: row.paymentMode, amount: number(row.amount) })),
   ].sort((a, b) => a.date.getTime() - b.date.getTime() || a.id.localeCompare(b.id));
   const totals = entries.reduce((result, row) => {
     if (row.type === "SALE") result.sales = result.sales.plus(row.amount);
@@ -502,6 +537,6 @@ export async function stockMovementReport(shopId: string, startDate?: Date, endD
     period: { startDate: startDate ?? null, endDate: endDate ?? null },
     basis: "Completed purchase bills add stock and completed sales remove stock. Cancelled/draft documents and custom sale lines without an inventory item are excluded. Manual adjustments, transfers, opening stock, returns, and historical on-hand balances are not recorded by the current data model and are therefore not represented.",
     entries,
-    totals: { stockIn: money(totals.stockIn), stockOut: money(totals.stockOut), netMovement: money(totals.stockIn.minus(totals.stockOut)), count: entries.length },
+    totals: { stockIn: quantity(totals.stockIn), stockOut: quantity(totals.stockOut), netMovement: quantity(totals.stockIn.minus(totals.stockOut)), count: entries.length },
   };
 }

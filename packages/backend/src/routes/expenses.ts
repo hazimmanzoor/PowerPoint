@@ -33,7 +33,7 @@ expenseRouter.get("/", validate({ query: expenseQuerySchema }), asyncHandler(asy
     ] })) as Prisma.ExpenseWhereInput[] } : {}),
   };
   const [items, total] = await Promise.all([
-    prisma.expense.findMany({ where, include: expenseInclude, orderBy: { expenseDate: query.sortOrder }, skip: (query.page - 1) * query.limit, take: query.limit }),
+    prisma.expense.findMany({ where, include: expenseInclude, orderBy: [{ expenseDate: query.sortOrder }, { createdAt: query.sortOrder }], skip: (query.page - 1) * query.limit, take: query.limit }),
     prisma.expense.count({ where }),
   ]);
   sendSuccess(res, paginated(items, total, query.page, query.limit));

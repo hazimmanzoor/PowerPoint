@@ -1,6 +1,7 @@
 import { Role } from "@prisma/client";
 import { z } from "zod";
 import { passwordSchema } from "./auth";
+import { updateSchemaFor } from "./common";
 
 export const userCreateSchema = z.object({
   name: z.string().trim().min(2).max(100),
@@ -10,5 +11,5 @@ export const userCreateSchema = z.object({
   role: z.enum(Role).default("STAFF"),
   isActive: z.boolean().default(true),
 });
-export const userUpdateSchema = userCreateSchema.omit({ password: true }).partial();
+export const userUpdateSchema = updateSchemaFor(userCreateSchema.omit({ password: true }));
 export const resetPasswordSchema = z.object({ newPassword: passwordSchema });
